@@ -1,0 +1,53 @@
+From 96ffa2ed56e13cbdd33ce7ab558a339d9b19de49 Mon Sep 17 00:00:00 2001
+From: kgrozdanovski <17773028+kgrozdanovski@users.noreply.github.com>
+Date: Sun, 22 Nov 2026 01:31:12 +0100
+Subject: [PATCH 1/4] drivers: match the 6.15+ iommu_dma_cookie layout
+
+rknpu_iommu_dma_alloc_iova() and rknpu_iommu_dma_free_iova() reach the
+IOVA allocator by casting domain->iova_cookie to a private mirror of the
+kernel's struct iommu_dma_cookie. The mirror still has the leading
+"enum iommu_dma_cookie_type type" field, which Linux 6.15 removed: the
+iova_domain is now the first member. On 6.18 every IOVA allocation of
+this path used a pointer 8 bytes into the real iova_domain.
+
+This path runs for buffers with RKNPU_MEM_IOMMU_LIMIT_IOVA_ALIGNMENT
+(the runtime sets it, flags 0x403) once the shmem pages path is in use.
+With the old layout the first inference on the pages path hung the
+whole SoC (RK3566, Panther X2, kernel 6.18.63).
+
+Drop the field and the now unused enum. The other mainline ports of
+this driver carry the same change.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/rknpu/include/rknpu_iommu.h | 13 +++++--------
+ 1 file changed, 5 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/rknpu/include/rknpu_iommu.h b/drivers/rknpu/include/rknpu_iommu.h
+index d189ef4..30dfac0 100644
+--- a/drivers/rknpu/include/rknpu_iommu.h
++++ b/drivers/rknpu/include/rknpu_iommu.h
+@@ -14,15 +14,12 @@
+ 
+ #include "rknpu_drv.h"
+ 
+-enum iommu_dma_cookie_type {
+-	IOMMU_DMA_IOVA_COOKIE,
+-	IOMMU_DMA_MSI_COOKIE,
+-};
+-
++/*
++ * Mirror of the head of the kernel's private struct iommu_dma_cookie (drivers/iommu/dma-iommu.c).
++ * Since Linux 6.15 the IOVA domain is its first member: the old leading "type" field is gone, and with it
++ * every rknpu_iommu_dma_alloc_iova() call used a pointer 8 bytes into the real iova_domain.
++ */
+ struct rknpu_iommu_dma_cookie {
+-	enum iommu_dma_cookie_type type;
+-
+-	/* Full allocator for IOMMU_DMA_IOVA_COOKIE */
+ 	struct iova_domain iovad;
+ };
+ 
+-- 
+2.55.0
+

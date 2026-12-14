@@ -1,0 +1,70 @@
+From 2f618c9304116fd51b3a34f0b1ed77ff27cb17a3 Mon Sep 17 00:00:00 2001
+From: "D.R.racer" <drracer@seznam.cz>
+Date: Mon, 14 Dec 2026 19:41:22 +0100
+Subject: [PATCH] drivers: warn when a buffer page lies above 4 GiB
+
+With the NPU MMU declared "rockchip,iommu" (v1 page-table format, as an
+overlay on 8 GB RK3568 boards does) the page tables hold 32-bit physical
+addresses. The pages path allocates with __GFP_DMA, which on RK3568 keeps
+every page below 4 GiB (ZONE_DMA covers 0-4 GiB), but nothing checks it:
+a page above 4 GiB would be truncated silently and the NPU would access
+the wrong memory.
+
+Warn (rate limited) when an object gets such a page. Silent otherwise.
+
+Tested on an ODROID-M1 8 GB (Armbian 6.18.67) with 0001-0004 applied.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/rknpu/rknpu_gem.c | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/drivers/rknpu/rknpu_gem.c b/drivers/rknpu/rknpu_gem.c
+index b0b4f19..9d5c47e 100644
+--- a/drivers/rknpu/rknpu_gem.c
++++ b/drivers/rknpu/rknpu_gem.c
+@@ -339,6 +339,25 @@ static void rknpu_dkms_untrack_gem_obj(struct rknpu_gem_object *obj)
+ #define RKNPU_GEM_ALLOC_FROM_PAGES 1
+ 
+ #if RKNPU_GEM_ALLOC_FROM_PAGES
++/*
++ * With the NPU MMU declared "rockchip,iommu" (v1, 32-bit mode) the page tables hold 32-bit
++ * physical addresses: a page above 4 GiB would be truncated and the NPU would read or write the
++ * wrong memory. The __GFP_DMA allocation keeps pages below 4 GiB on RK3568; warn if it ever does not.
++ */
++static void rknpu_gem_check_pages_below_4g(struct rknpu_gem_object *rknpu_obj)
++{
++	unsigned long i, pfn;
++
++	for (i = 0; i < rknpu_obj->num_pages; i++) {
++		pfn = page_to_pfn(rknpu_obj->pages[i]);
++		if (pfn >= (1UL << (32 - PAGE_SHIFT))) {
++			pr_warn_ratelimited("rknpu: buffer page above 4 GiB (pfn %#lx), a 32-bit NPU MMU cannot map it\n",
++					    pfn);
++			return;
++		}
++	}
++}
++
+ static int rknpu_gem_get_pages(struct rknpu_gem_object *rknpu_obj)
+ {
+ 	struct drm_device *drm = rknpu_obj->base.dev;
+@@ -357,6 +376,7 @@ static int rknpu_gem_get_pages(struct rknpu_gem_object *rknpu_obj)
+ 	}
+ 
+ 	rknpu_obj->num_pages = rknpu_obj->size >> PAGE_SHIFT;
++	rknpu_gem_check_pages_below_4g(rknpu_obj);
+ 
+ 	rknpu_obj->sgt = drm_prime_pages_to_sg(drm, rknpu_obj->pages,
+ 					       rknpu_obj->num_pages);
+@@ -920,6 +940,7 @@ static int rknpu_gem_alloc_buf_with_cache(struct rknpu_gem_object *rknpu_obj,
+ 	}
+ 
+ 	rknpu_obj->num_pages = rknpu_obj->size >> PAGE_SHIFT;
++	rknpu_gem_check_pages_below_4g(rknpu_obj);
+ 
+ 	rknpu_obj->sgt = drm_prime_pages_to_sg(drm, rknpu_obj->pages,
+ 					       rknpu_obj->num_pages);
+-- 
+2.55.0
+

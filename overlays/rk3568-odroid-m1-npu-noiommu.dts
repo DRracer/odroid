@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: (GPL-2.0-or-later OR MIT)
+/*
+ * ODROID-M1 (RK3568): RKNPU without its MMU, for kernels without per-device rockchip-iommu ops
+ * (Armbian 26.11.x releases). Prefer rk3568-odroid-m1-npu.dts where the kernel has them.
+ *
+ * No "iommus": the driver then allocates every buffer contiguously from CMA, which must lie below
+ * 4 GiB (the NPU is a 32-bit master; Armbian's CMA pool does). Boot with cma=512M or more. The CPU
+ * maps such buffers uncached, so reading results is slow: ../kernel/rknpu-dkms/README.md.
+ * Without per-device ops the kernel has one global ops table: declared like the VOP/VPU MMUs
+ * ("rockchip,rk3568-iommu") the NPU MMU would get v2 page tables anywhere in RAM, which a 32-bit
+ * master cannot use; declared as v1 it is refused.
+ *
+ * vdd_npu fixed at 0.9 V and always on (the 6.18 power-domain driver does not switch the NPU
+ * domain supply); vendor OPPs need 0.85 V up to 600 MHz, the vendor's assigned rate.
+ */
+/dts-v1/;
+/plugin/;
+
+&power {
+	power-domain@6 {	/* RK3568_PD_NPU */
+		reg = <6>;
+		clocks = <&cru 39>, <&cru 37>, <&cru 38>;	/* ACLK/HCLK/PCLK_NPU_PRE */
+		pm_qos = <&qos_npu>;
+		#power-domain-cells = <0>;
+	};
+};
+
+&vdd_npu {
+	regulator-always-on;
+	regulator-boot-on;
+	regulator-min-microvolt = <900000>;
+	regulator-max-microvolt = <900000>;
+};
+
+&{/} {
+	npu@fde40000 {
+		compatible = "rockchip,rk3568-rknpu", "rockchip,rknpu";
+		reg = <0x0 0xfde40000 0x0 0x10000>;
+		interrupts = <0 151 4>;			/* GIC_SPI 151 IRQ_TYPE_LEVEL_HIGH */
+		interrupt-names = "npu_irq";
+		clocks = <&scmi_clk 2>, <&cru 35>, <&cru 40>, <&cru 41>;	/* SCMI_CLK_NPU, CLK_NPU, ACLK_NPU, HCLK_NPU */
+		clock-names = "scmi_clk", "clk", "aclk", "hclk";
+		assigned-clocks = <&scmi_clk 2>;
+		assigned-clock-rates = <600000000>;
+		resets = <&cru 43>, <&cru 44>;		/* SRST_A_NPU, SRST_H_NPU */
+		reset-names = "srst_a", "srst_h";
+		power-domains = <&power 6>;
+		rknpu-supply = <&vdd_npu>;
+		status = "okay";
+	};
+};

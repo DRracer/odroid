@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: (GPL-2.0-or-later OR MIT)
+/*
+ * ODROID-M1 (RK3568): RKNPU for the out-of-tree rknpu 0.9.8 driver (../kernel/rknpu-dkms) on
+ * Armbian's stock rk3568-odroid-m1.dtb, Linux 6.18.
+ *
+ * The NPU sits behind its own MMU, used in 32-bit mode: the NPU MMU is declared "rockchip,iommu"
+ * (v1 ops: page tables allocated with GFP_DMA32, 32-bit DMA mask; the NPU is a 32-bit master),
+ * while the VOP and VPU MMUs stay "rockchip,rk3568-iommu" (v2). Two MMU revisions side by side need
+ * per-device rockchip-iommu ops: upstream 414cb6f3ac62 ("iommu/rockchip: Drop global rk_ops in
+ * favor of per-device ops"), in Armbian main since 2026-11-22. Without it the kernel keeps one
+ * global ops table, set by the first MMU that probes, and refuses an MMU of the other revision:
+ * use rk3568-odroid-m1-npu-noiommu.dts there.
+ *
+ * The stock DTB has neither the NPU, its MMU nor power domain 6. Register, clock, reset and IRQ
+ * values follow Hardkernel's 5.10 DT; IDs from the mainline dt-bindings (rk3568-cru.h,
+ * rk3568-power.h).
+ * vdd_npu is fixed and always on: the 6.18 power-domain driver does not switch the NPU domain
+ * supply. Hardkernel's OPP table has 800 MHz at 0.925 V (and goes up to 1 GHz at 1.0 V); 0.95 V
+ * adds margin.
+ */
+/dts-v1/;
+/plugin/;
+
+&power {
+	power-domain@6 {	/* RK3568_PD_NPU */
+		reg = <6>;
+		clocks = <&cru 39>, <&cru 37>, <&cru 38>;	/* ACLK/HCLK/PCLK_NPU_PRE */
+		pm_qos = <&qos_npu>;
+		#power-domain-cells = <0>;
+	};
+};
+
+&vdd_npu {
+	regulator-always-on;
+	regulator-boot-on;
+	regulator-min-microvolt = <950000>;
+	regulator-max-microvolt = <950000>;
+};
+
+&{/} {
+	npu_mmu: iommu@fde4b000 {
+		compatible = "rockchip,iommu";		/* v1 ops: 32-bit page tables + DMA mask */
+		reg = <0x0 0xfde4b000 0x0 0x40>;
+		interrupts = <0 151 4>;			/* shared with the NPU */
+		clocks = <&cru 40>, <&cru 41>;		/* ACLK_NPU, HCLK_NPU */
+		clock-names = "aclk", "iface";
+		power-domains = <&power 6>;
+		#iommu-cells = <0>;
+	};
+
+	npu@fde40000 {
+		compatible = "rockchip,rk3568-rknpu", "rockchip,rknpu";
+		reg = <0x0 0xfde40000 0x0 0x10000>;
+		interrupts = <0 151 4>;			/* GIC_SPI 151 IRQ_TYPE_LEVEL_HIGH */
+		interrupt-names = "npu_irq";
+		clocks = <&scmi_clk 2>, <&cru 35>, <&cru 40>, <&cru 41>;	/* SCMI_CLK_NPU, CLK_NPU, ACLK_NPU, HCLK_NPU */
+		clock-names = "scmi_clk", "clk", "aclk", "hclk";
+		assigned-clocks = <&scmi_clk 2>;
+		assigned-clock-rates = <800000000>;
+		resets = <&cru 43>, <&cru 44>;		/* SRST_A_NPU, SRST_H_NPU */
+		reset-names = "srst_a", "srst_h";
+		power-domains = <&power 6>;
+		iommus = <&npu_mmu>;
+		rknpu-supply = <&vdd_npu>;
+		status = "okay";
+	};
+};

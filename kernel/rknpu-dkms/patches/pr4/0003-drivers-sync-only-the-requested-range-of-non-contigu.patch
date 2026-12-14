@@ -1,0 +1,38 @@
+From 029e595482ed242f9eaec6959ea8f5f556d24def Mon Sep 17 00:00:00 2001
+From: kgrozdanovski <17773028+kgrozdanovski@users.noreply.github.com>
+Date: Sun, 22 Nov 2026 01:31:43 +0100
+Subject: [PATCH 3/4] drivers: sync only the requested range of non-contiguous
+ gem objects
+
+For RKNPU_MEM_NON_CONTIGUOUS objects, rknpu_gem_sync_ioctl() ran a
+dma_sync_sg over the whole scatterlist on every MEM_SYNC, and then the
+vendor loop below synced the requested range again through fake_dev.
+
+The whole-buffer pass is redundant when fake_dev exists, and expensive
+once the objects are cacheable: the runtime syncs small ranges of its
+internal buffer around every CPU-executed op, and each call then cleaned
+or invalidated the full buffer. Keep the whole-buffer pass only as the
+fallback for a missing fake_dev.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/rknpu/rknpu_gem.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/rknpu/rknpu_gem.c b/drivers/rknpu/rknpu_gem.c
+index 5ca07cc..9b78fee 100644
+--- a/drivers/rknpu/rknpu_gem.c
++++ b/drivers/rknpu/rknpu_gem.c
+@@ -1861,7 +1861,8 @@ int rknpu_gem_sync_ioctl(struct drm_device *dev, void *data,
+ 		WARN_ON(!rknpu_dev->fake_dev);
+ 
+ #ifdef RKNPU_DKMS
+-		if (rknpu_obj->sgt) {
++		/* whole-buffer fallback only without fake_dev; the range loop below syncs the exact range */
++		if (rknpu_obj->sgt && !rknpu_dev->fake_dev) {
+ 			if (args->flags & RKNPU_MEM_SYNC_TO_DEVICE) {
+ 				dma_sync_sg_for_device(dev->dev, rknpu_obj->sgt->sgl,
+ 							rknpu_obj->sgt->nents,
+-- 
+2.55.0
+
