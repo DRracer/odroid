@@ -20,8 +20,7 @@ FFmpeg uses it through `h264_rkmpp` / `hevc_rkmpp` (`packages/ffmpeg`, with the 
 `packages/rockchip-mpp`).
 
 Tested on an ODROID-M1 8 GB with Armbian 7.3.8-edge-rockchip64 and rkmpp-dkms `3b9c8ea`
-(2026-12-15), the module loaded by hand and the overlay applied at runtime (the DKMS install and
-the boot-time overlay were installed but not yet through a reboot), FFmpeg package
+(2026-12-15), the module loaded by hand and the overlay applied at runtime, FFmpeg package
 `8.0.1-3ubuntu2+v4l2req3` as a normal user: 1080p30 VP9 decoded with `v4l2request` and encoded
 with `h264_rkmpp`, scaled to 720p with the RGA (`../rga-descriptors`): 115 fps, 37.2 dB average
 against software decoding and scaling; unscaled 1080p: 61 fps, 40.7 dB. The only kernel message is `iommu domain owned by another subsystem,
@@ -43,7 +42,9 @@ sudo armbian-add-overlay ../../overlays/rk3568-odroid-m1-rkvenc.dts
 sudo install -m 644 60-rockchip-mpp.rules /etc/udev/rules.d/
 ```
 
-Reboot; then `dmesg | grep mpp_rkvenc` shows `probing finish` and `/dev/mpp_service` exists.
+Reboot; then `dmesg | grep mpp_rkvenc` shows `probing finish` and `/dev/mpp_service` exists. After
+a reboot with the DKMS module, the overlay and the udev rule (same board, same day) the encoder
+probed at boot and the same transcode as a normal user gave a bit-identical file.
 
 To try it without a reboot: `sudo mkdir /sys/kernel/config/device-tree/overlays/rkvenc`,
 `sudo tee /sys/kernel/config/device-tree/overlays/rkvenc/dtbo < /boot/overlay-user/rk3568-odroid-m1-rkvenc.dtbo >/dev/null`,

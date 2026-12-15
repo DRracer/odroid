@@ -161,8 +161,8 @@ MPP library from [`../../packages/rockchip-mpp/`](../../packages/rockchip-mpp/bu
 
 Tested on an M1 8 GB with Armbian 7.3.8-edge, 2026-12-15: FFmpeg package
 `8.0.1-3ubuntu2+v4l2req3` as a normal user, the RGA module from `kernel/rga-descriptors`,
-the encoder driver from `kernel/rkvenc-mpp` (overlay applied at runtime, not yet through a
-reboot); 600 frames of a 1080p30 VP9 clip, quality against software decoding (and bicubic
+the encoder driver from `kernel/rkvenc-mpp` (also checked after a reboot: the same file);
+600 frames of a 1080p30 VP9 clip, quality against software decoding (and bicubic
 scaling where scaled):
 
 | Output | fps | CPU (user + system) | Average PSNR (worst frame) |
