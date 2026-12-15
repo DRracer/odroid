@@ -189,6 +189,18 @@ merged a V4L2 driver for it ([#25945](https://github.com/openwrt/openwrt/pull/25
 
 ## Desktop notes
 
+- **RTC 11 days ahead after the move from Hardkernel's distribution.** The RK809's RTC has
+  Rockchip's calendar bug (it counts a 31 November). Mainline's `rk808-rtc` compensates with one
+  day per year since 2016 (in December 2026: 11 days); Hardkernel's kernel stored the plain date.
+  So the first mainline boot read the RTC 11 days ahead. Once NTP has set the clock the kernel
+  writes the RTC in mainline's encoding (`RTC_SYSTOHC`) and it stays right (within a second of
+  NTP after reboots on 7.3.8). Booting the vendor kernel again would shift it back.
+- KDE's power helpers (backlight, charge threshold, discrete GPU) are started by the system D-Bus
+  with an empty environment and log `Detected locale "C" … not UTF-8` (Qt then uses C.UTF-8 on
+  its own). Copies of their activation files in `/usr/local/share/dbus-1/system-services/`
+  (which takes precedence) with `Exec=/usr/bin/env LANG=C.UTF-8 …` silence it; they must follow
+  the helper paths of the installed Plasma.
+
 - Armbian's first-run wizard appends `LC_ALL`/`LANG`/`LANGUAGE` exports to `~/.bashrc`; they
   override the locale chosen in KDE's settings in every terminal. Comment them out.
 - KDE's screen energy saving blanks HDMI after about 10 minutes; a key press wakes it.
@@ -198,4 +210,3 @@ merged a V4L2 driver for it ([#25945](https://github.com/openwrt/openwrt/pull/25
 - 10-bit video on planes (Panfrost cannot import NV15).
 - Hardware H.264 encoding with mainline drivers only (now through Rockchip's MPP driver, see
   [Hardware transcoding](#hardware-transcoding)).
-- The RTC.
