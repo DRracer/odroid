@@ -9,7 +9,7 @@ Hardkernel ODROID single-board computers as desktops on current Armbian with mai
 
 | Board | SoC | State | Guide |
 |---|---|---|---|
-| ODROID-M1 | Rockchip RK3568 | KDE desktop on Armbian 26.11 (Kubuntu 26.04, Linux 6.18); NPU working (vendor driver as DKMS); zero-copy video playback on KWin | [`boards/odroid-m1/`](boards/odroid-m1/README.md) |
+| ODROID-M1 | Rockchip RK3568 | KDE desktop on Armbian 26.11 (Kubuntu 26.04, Linux 7.3 `edge`); NPU working (vendor driver as DKMS); zero-copy video playback on KWin; hardware transcoding (decode, RGA scaling, H.264/HEVC encoding) | [`boards/odroid-m1/`](boards/odroid-m1/README.md) |
 | ODROID-XU4 | Samsung Exynos 5422 | planned | - |
 
 Each board guide has a table of what works on stock Armbian and with this repository.
@@ -20,8 +20,8 @@ Each board guide has a table of what works on stock Armbian and with this reposi
 |---|---|
 | [`boards/<board>/`](boards/) | per-board guide (boot, hardware state, desktop notes) and board-specific scripts |
 | [`overlays/`](overlays/) | device-tree overlays, named `<soc>-<board>-<what>.dts` |
-| [`kernel/`](kernel/) | out-of-tree drivers ([`rknpu-dkms/`](kernel/rknpu-dkms/): RK3568 NPU) and kernel patches ([`vop2-color-props/`](kernel/vop2-color-props/): YUV colour properties for VOP2 planes) |
-| [`packages/`](packages/) | Ubuntu packages rebuilt with patches: FFmpeg and mpv with V4L2 request decoding, KWin with YUV overlay planes |
+| [`kernel/`](kernel/) | out-of-tree drivers ([`rknpu-dkms/`](kernel/rknpu-dkms/): RK3568 NPU) and kernel patches ([`vop2-color-props/`](kernel/vop2-color-props/): YUV colour properties for VOP2 planes; [`rga-descriptors/`](kernel/rga-descriptors/): RGA fixes for scaling decoded frames); [`rkvenc-mpp/`](kernel/rkvenc-mpp/): the RK3568 H.264/HEVC encoder with Rockchip's MPP driver |
+| [`packages/`](packages/) | Ubuntu packages rebuilt with patches: FFmpeg (V4L2 request decoding, RGA scaling, Rockchip MPP encoders) and mpv, KWin with YUV overlay planes; the Rockchip MPP library |
 | [`userspace/`](userspace/) | test and benchmark tools ([`rknn-bench/`](userspace/rknn-bench/)) |
 | [`tools/check-public.sh`](tools/check-public.sh) | consistency check before a push |
 | [`LICENSES.md`](LICENSES.md) | licences per directory |
@@ -38,11 +38,15 @@ Each board guide has a table of what works on stock Armbian and with this reposi
   proposed anywhere yet.
 - The NPU overlay is not proposed to Armbian yet.
 - VOP2 `COLOR_ENCODING`/`COLOR_RANGE`: Igor Paunovic's patch on lkml (2026-07), not merged; our
-  6.18 port is here.
+  6.18 port is here, on 7.3 it applies as posted.
 - FFmpeg v4l2-request: Kwiboo's series is not in FFmpeg; our dma-buf wait (0015) is on the
   `v4l2request-fence-wait` branch of [DRracer/Kwiboo-FFmpeg](https://github.com/DRracer/Kwiboo-FFmpeg)
   (Kwiboo's repository takes no pull requests).
 - The KWin patch is not proposed to KDE yet.
+- RGA descriptor fixes (`kernel/rga-descriptors/`): written for upstream (linux-media), not sent yet.
+- FFmpeg RGA filter: John Cox's V4L2 M2M filters live in the Raspberry Pi FFmpeg fork; our changes
+  to find other converters are not proposed there yet. The RKMPP code is nyanmisaka's
+  ffmpeg-rockchip, which is not in FFmpeg.
 
 ## Credits
 

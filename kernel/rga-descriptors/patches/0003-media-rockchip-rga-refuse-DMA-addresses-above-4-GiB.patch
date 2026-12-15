@@ -1,0 +1,35 @@
+From 056ea43fd48dcaf07c233ddae7b753da0f4619df Mon Sep 17 00:00:00 2001
+From: "D.R.racer" <drracer@seznam.cz>
+Date: Tue, 15 Dec 2026 18:26:00 +0100
+Subject: [PATCH 3/3] media: rockchip: rga: refuse DMA addresses above 4 GiB
+
+The RGA MMU descriptors hold 32-bit page addresses and the device has a
+32-bit DMA mask, but fill_descriptors() stores lower_32_bits() of
+whatever address the scatterlist has. Should an imported buffer ever be
+mapped above 4 GiB, the RGA would access the wrong memory.
+
+Fail the buffer instead.
+
+Signed-off-by: D.R.racer <drracer@seznam.cz>
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/media/platform/rockchip/rga/rga-buf.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/media/platform/rockchip/rga/rga-buf.c b/drivers/media/platform/rockchip/rga/rga-buf.c
+index 9aebb62..c386c5c 100644
+--- a/drivers/media/platform/rockchip/rga/rga-buf.c
++++ b/drivers/media/platform/rockchip/rga/rga-buf.c
+@@ -33,6 +33,9 @@ static ssize_t fill_descriptors(struct rga_dma_desc *desc, size_t max_desc,
+ 		if (n_desc == max_desc)
+ 			break;
+ 		addr = sg_page_iter_dma_address(&iter);
++		/* The RGA MMU takes 32-bit page addresses */
++		if (upper_32_bits(addr))
++			return -EINVAL;
+ 		tmp->addr = lower_32_bits(addr);
+ 		tmp++;
+ 		n_desc++;
+-- 
+2.55.0
+

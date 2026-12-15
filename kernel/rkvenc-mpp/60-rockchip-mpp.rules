@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: MIT
+# Rockchip MPP service (vendor encoder driver rk_vcodec): video group, like the V4L2 codec nodes
+KERNEL=="mpp_service", MODE="0660", GROUP="video"

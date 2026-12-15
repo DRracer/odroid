@@ -2,15 +2,18 @@
 
 Notes from moving an ODROID-M1 (8 GB, NVMe) used as a desktop from Hardkernel's Ubuntu 22.04
 (5.10 BSP kernel, libmali, GNOME) to Armbian 26.11 Kubuntu 26.04 "resolute" with KDE Plasma 6.6
-on Wayland, kernel 6.18 `current`. Root file system on the SD card.
+on Wayland. Root file system on the SD card. Kernel: Armbian `edge` 7.3.8 since 2026-12-15
+(6.18 `current` takes bug fixes only from now on); 6.18.67 `current` before that, where most of
+these notes were first tested.
 
 ## What works
 
-| Feature | Stock Armbian 6.18 | With this repository | Files |
+| Feature | Stock Armbian | With this repository | Files |
 |---|---|---|---|
 | Boot from SD with Hardkernel's U-Boot left in SPI | Armbian's boot script loads to a range the vendor firmware reserves | `boot.scr.uimg` with another load address; SPI flash untouched | [`boot/`](boot/) |
 | NPU (librknnrt / RKNN Toolkit 2) | no NPU node, no driver | vendor rknpu 0.9.8 as DKMS; YOLOv5s 640 int8 in 38.5 ms; NPU behind its MMU in 32-bit mode on 8 GB | [`../../overlays/`](../../overlays/), [`../../kernel/rknpu-dkms/`](../../kernel/rknpu-dkms/) |
 | NPU benchmarks | - | per-phase inference timing, NPU buffer read speed | [`../../userspace/rknn-bench/`](../../userspace/rknn-bench/) |
+| Video transcoding (decode, scale, H.264/HEVC encode) | decoders only; the RGA refuses decoder frames; no H.264/HEVC encoder driver | all in hardware, frames stay in DMA buffers: 1080p VP9 to 720p H.264 at 115 fps ([below](#hardware-transcoding)); not for Hantro sources (VP8, MPEG-2) | [`../../kernel/rga-descriptors/`](../../kernel/rga-descriptors/), [`../../kernel/rkvenc-mpp/`](../../kernel/rkvenc-mpp/), [`../../packages/`](../../packages/) |
 | Video playback (H.264, HEVC, VP9) | KWin composites decoded frames on the GPU: half the frames dropped at 1080p30 | decoder frames on a VOP2 overlay plane: 0 drops, GPU idle ([below](#zero-copy-video-playback)) | [`../../kernel/vop2-color-props/`](../../kernel/vop2-color-props/), [`../../packages/`](../../packages/) |
 
 ## Boot with Hardkernel's SPI U-Boot
@@ -33,15 +36,20 @@ Other findings with the vendor U-Boot:
 - Without a serial console: set `verbosity=7` and `bootlogo=false` in `/boot/armbianEnv.txt` to see
   kernel messages on HDMI, and use netconsole for hangs later on.
 
-## Hardware on Armbian 6.18
+## Hardware on Armbian 6.18 and 7.3
+
+The same on 7.3.8 `edge` (checked 2026-12-15), except that HEVC decoding uses the mainline control
+interface there (our FFmpeg package handles both) and the RKVENC encoder can be added
+([`../../kernel/rkvenc-mpp/`](../../kernel/rkvenc-mpp/)). The NPU overlay and driver work on
+7.3.8 unchanged (detector 24.7 fps).
 
 | Block | State |
 |---|---|
 | GPU | Panfrost, Mesa 26.0: Mali-G52 MC1, OpenGL 3.1; KDE on Wayland works, colours correct |
 | Display | VOP2 + HDMI, 1080p. KWin draws the cursor on a hardware plane (Smart1); the cursor is invisible only in Armbian's first-run configuration program |
 | Video decode | rkvdec (H.264, HEVC, VP9; Armbian patch), Hantro G1 (MPEG-2, VP8), as V4L2 stateless decoders. Ubuntu's FFmpeg 8.0 has no v4l2-request hwaccel; GStreamer 1.28 `v4l2codecs` has H.264, MPEG-2, VP8, VP9 (no H.265 element) |
-| Video encode | Hantro VEPU: JPEG only on mainline |
-| RGA | V4L2 mem2mem `rockchip-rga` |
+| Video encode | Hantro VEPU: JPEG only on mainline; RKVENC (H.264/HEVC) has no mainline driver |
+| RGA | V4L2 mem2mem `rockchip-rga`; refuses decoder frames without [our fixes](../../kernel/rga-descriptors/) |
 | NPU | not in Armbian's DTB: [`../../overlays/`](../../overlays/) + [`../../kernel/rknpu-dkms/`](../../kernel/rknpu-dkms/) |
 | PCIe / NVMe | PCIe 3.0 x2 |
 | Audio | HDMI, RK817 analog |
@@ -132,6 +140,53 @@ and Panfrost imports P010 but not NV15. So mpv refuses the frames ("Format 'NV15
 by the compositor"). HDR (PQ, BT.2020) video on an SDR monitor would also need tone mapping, which
 mainline VOP2 does not do, so it would always go through the GPU.
 
+## Hardware transcoding
+
+FFmpeg can decode, scale and encode with the hardware, passing the frames between the blocks as
+DMA buffers (`DRM_PRIME`) without copies:
+
+```sh
+ffmpeg -hwaccel v4l2request -hwaccel_output_format drm_prime -i in.webm \
+       -vf scale_v4l2m2m=w=1280:h=720:format=nv12 -c:v h264_rkmpp -b:v 3M out.mp4
+```
+
+| Step | Block | Driver | FFmpeg |
+|---|---|---|---|
+| decode H.264, HEVC, VP9 (rkvdec), MPEG-2, VP8 (Hantro) | rkvdec, Hantro | mainline V4L2 | `-hwaccel v4l2request` |
+| scale, convert | RGA | mainline `rockchip-rga` with [our fixes](../../kernel/rga-descriptors/) | `scale_v4l2m2m` |
+| encode H.264, HEVC | RKVENC | Rockchip's MPP driver ([`rkvenc-mpp`](../../kernel/rkvenc-mpp/)) | `h264_rkmpp`, `hevc_rkmpp` |
+
+All of it is in our FFmpeg package ([`../../packages/ffmpeg/`](../../packages/ffmpeg/), with the
+MPP library from [`../../packages/rockchip-mpp/`](../../packages/rockchip-mpp/build.sh)).
+
+Tested on an M1 8 GB with Armbian 7.3.8-edge, 2026-12-15: FFmpeg package
+`8.0.1-3ubuntu2+v4l2req3` as a normal user, the RGA module from `kernel/rga-descriptors`,
+the encoder driver from `kernel/rkvenc-mpp` (overlay applied at runtime, not yet through a
+reboot); 600 frames of a 1080p30 VP9 clip, quality against software decoding (and bicubic
+scaling where scaled):
+
+| Output | fps | CPU (user + system) | Average PSNR (worst frame) |
+|---|---|---|---|
+| 720p H.264, 3 Mbit/s | 115 | 1.8 s for 600 frames | 37.2 dB (35.4) |
+| 720p HEVC, 2 Mbit/s | 116 | 1.8 s | 37.6 dB (35.7) |
+| 1080p H.264, 6 Mbit/s, not scaled | 61 | 1.5 s | 40.7 dB (37.2) |
+
+A hand build of the same patches gave the same files at 124/124/64 fps.
+
+For comparison, 720p with hardware decoding and scaling but x264 on the CPU (`-preset veryfast
+-crf 23`, 1.6 Mbit/s, 300 frames): 28 fps; the same all in software: 17.5 fps.
+
+Which inputs went through it: VP9 through the whole chain, H.264 through decoding and the RGA.
+**Hantro sources (VP8, MPEG-2) into the RGA fail when their buffers lie above 4 GiB**: the Hantro
+decoder uses its IOMMU, so its buffers can be anywhere in the 8 GB, and the RGA only addresses
+32 bits. A VP8 test passed after boot and failed hours later (`swiotlb buffer is full`, the
+filter returns EINVAL). rkvdec (H.264, HEVC, VP9) has no IOMMU in the mainline device tree and
+allocates from CMA below 4 GiB, so it is not affected.
+
+The encoder needs Rockchip's vendor driver and library. Mainline has no driver for it yet. OpenWrt
+merged a V4L2 driver for it ([#25945](https://github.com/openwrt/openwrt/pull/25945), patches for
+6.18, device tree for the RV1126 only); not evaluated yet.
+
 ## Desktop notes
 
 - Armbian's first-run wizard appends `LC_ALL`/`LANG`/`LANGUAGE` exports to `~/.bashrc`; they
@@ -141,7 +196,6 @@ mainline VOP2 does not do, so it would always go through the GPU.
 ## Not done yet
 
 - 10-bit video on planes (Panfrost cannot import NV15).
-- Hardware H.264 encoding: no mainline driver. The vendor MPP stack needs the vendor `mpp_service`
-  kernel driver, and the V4L2 stateless encoder interface is not merged yet.
+- Hardware H.264 encoding with mainline drivers only (now through Rockchip's MPP driver, see
+  [Hardware transcoding](#hardware-transcoding)).
 - The RTC.
-- Moving to Armbian's `edge` kernel (7.3): 6.18 takes bug fixes only from now on.

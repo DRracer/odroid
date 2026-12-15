@@ -41,4 +41,22 @@ including the initramfs.
 
 Rollback: remove `updates/rockchipdrm.ko`, `depmod -a`, restore the initramfs backups, reboot.
 
-Armbian's `edge` (7.3) has the mainline HEVC decoder interface; this patch is still needed there.
+## Armbian 7.3 `edge`
+
+Mainline 7.3 still lacks the properties, and Igor's patch as posted applies unchanged to v7.3.8
+(`patches/third-party/0001-…-lkml.patch`). Tested on an ODROID-M1 8 GB with Armbian
+7.3.8-edge-rockchip64 (2026-12-15): the properties on all six planes, KWin puts video on Esmart1.
+
+The steps are those above with:
+
+- `drivers/gpu/drm/rockchip/` of tag `v7.3.8`;
+- Armbian's patches for that directory from `patch/kernel/archive/rockchip64-7.3/` of armbian/build
+  `v26.11` (`9785444`): `general-drm-rockchip-Set-dma-mask-to-64-bit`, `general-hdmi-clock-fixes`,
+  `rk3308-internal-rgb-lcdc`, `rk3308-vop-output`, `rk3562-0010-…VOP2-support`,
+  `rk3562-0011-…MIPI-DSI-support`, `rk3576-0010-…gamma-lut-write-mask`, `rk3576-0011-…vp2-primary-plane`,
+  `rk3588-1231-…inverted-hpd`, and of `rk3588-1301-drm-dw-hdmi-qp-HDMI-2.0-scrambling` only the
+  `drivers/gpu/drm/rockchip/` part, with `patch --forward` (three of its blocks are in 7.3.8 already).
+  Without 1301, `dw_hdmi_qp-rockchip.c` does not build against the packaged headers. With these
+  patches the module has the same function sizes as Armbian's `rockchipdrm.ko`;
+- then `patches/third-party/0001-…-lkml.patch`;
+- `CC=gcc-14` as for 6.18 (Armbian 7.3.8 is built with gcc 14.2).

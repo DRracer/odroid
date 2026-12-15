@@ -1,0 +1,45 @@
+From 696608848b63eacf6bb0bbc8c1be4bb5050e37fa Mon Sep 17 00:00:00 2001
+From: "D.R.racer" <drracer@seznam.cz>
+Date: Tue, 15 Dec 2026 18:26:00 +0100
+Subject: [PATCH 2/3] media: rockchip: rga: accept imported buffers larger than
+ the plane
+
+A DMABUF imported into the RGA can be larger than the plane: the
+CAPTURE buffers of the rkvdec and hantro decoders carry motion vectors
+after the picture, so decoding into a buffer and scaling it with the
+RGA fails with "Failed to map video buffer to RGA".
+
+Fill only the descriptors the plane needs and ignore the rest of the
+buffer. The data_offset of a plane is still not supported.
+
+Tested on an ODROID-M1 (RK3568) with Linux 7.3.8: FFmpeg v4l2request decode
+(rkvdec VP9, hantro VP8) into scale_v4l2m2m, 1080p to 720p, 300 frames:
+44.8-45.4 dB average against swscale.
+
+Signed-off-by: D.R.racer <drracer@seznam.cz>
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/media/platform/rockchip/rga/rga-buf.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/rockchip/rga/rga-buf.c b/drivers/media/platform/rockchip/rga/rga-buf.c
+index 0103696..9aebb62 100644
+--- a/drivers/media/platform/rockchip/rga/rga-buf.c
++++ b/drivers/media/platform/rockchip/rga/rga-buf.c
+@@ -26,8 +26,12 @@ static ssize_t fill_descriptors(struct rga_dma_desc *desc, size_t max_desc,
+ 	dma_addr_t addr;
+ 
+ 	for_each_sgtable_dma_page(sgt, &iter, 0) {
++		/*
++		 * An imported buffer may be larger than the plane (decoders put
++		 * motion vectors after the picture): map only the pages needed.
++		 */
+ 		if (n_desc == max_desc)
+-			return -EINVAL;
++			break;
+ 		addr = sg_page_iter_dma_address(&iter);
+ 		tmp->addr = lower_32_bits(addr);
+ 		tmp++;
+-- 
+2.55.0
+
