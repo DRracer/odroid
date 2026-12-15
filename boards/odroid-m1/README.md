@@ -11,6 +11,7 @@ on Wayland, kernel 6.18 `current`. Root file system on the SD card.
 | Boot from SD with Hardkernel's U-Boot left in SPI | Armbian's boot script loads to a range the vendor firmware reserves | `boot.scr.uimg` with another load address; SPI flash untouched | [`boot/`](boot/) |
 | NPU (librknnrt / RKNN Toolkit 2) | no NPU node, no driver | vendor rknpu 0.9.8 as DKMS; YOLOv5s 640 int8 in 38.5 ms; NPU behind its MMU in 32-bit mode on 8 GB | [`../../overlays/`](../../overlays/), [`../../kernel/rknpu-dkms/`](../../kernel/rknpu-dkms/) |
 | NPU benchmarks | - | per-phase inference timing, NPU buffer read speed | [`../../userspace/rknn-bench/`](../../userspace/rknn-bench/) |
+| Video playback (H.264, HEVC, VP9) | KWin composites decoded frames on the GPU: half the frames dropped at 1080p30 | decoder frames on a VOP2 overlay plane: 0 drops, GPU idle ([below](#zero-copy-video-playback)) | [`../../kernel/vop2-color-props/`](../../kernel/vop2-color-props/), [`../../packages/`](../../packages/) |
 
 ## Boot with Hardkernel's SPI U-Boot
 
@@ -80,21 +81,29 @@ Result on this board (8 GB, NPU at 800 MHz): YOLOv5s 640x640 int8 in 38.5 ms per
 person detector with software H.264 decoding at 24.5 fps on 640x480 clips (15.9 fps before the
 driver fixes); details in the driver README.
 
-## Zero-copy video playback (work in progress)
+## Zero-copy video playback
 
-Tested on an M1 8 GB, 2026-12-15: 1080p30 H.264, HEVC and VP9 play with 0 dropped frames, the
-player at about 7 % CPU, KWin at about 9 % and the GPU idle. The decoder's NV12 frames go straight to
-a VOP2 Esmart plane, which scales them and converts YUV to RGB. Without the plane, KWin samples the
-NV12 frame on Panfrost (20–40 ms a frame) and drops about half of the frames.
+The decoder's NV12 frames go straight to a VOP2 Esmart plane, which scales them and converts YUV
+to RGB. Without the plane, KWin samples the NV12 frame on Panfrost (20–40 ms a frame) and drops
+about half of the frames at 1080p30.
 
-Pieces (patches to be added to this repository):
+Tested on an M1 8 GB with Armbian 6.18.67 and the patched rockchipdrm, 2026-12-15:
+- the packages below (mpv `+v4l2req1`, FFmpeg `+v4l2req2`, KWin `+overlays1`), 1080p30 H.264 in a
+  window: 0 dropped frames, mpv about 10 % of one core, KWin 12 %, GPU idle;
+- the same patches built by hand on FFmpeg 9.0.3: H.264, HEVC and VP9 at 1080p30 with 0 dropped
+  frames, mpv about 7 %, KWin about 9 %.
 
-| Piece | Why |
-|---|---|
-| rockchipdrm with Igor Paunovic's VOP2 `COLOR_ENCODING`/`COLOR_RANGE` patch (lkml, not merged) | KWin puts YUV on a plane only if the plane has these properties |
-| libkwin 6.6.7 with 3 fixes in `compositor.cpp` | limited-range video, SDR colour match in "efficiency" mode, plane assignment that checks the buffer format |
-| FFmpeg with the LibreELEC v4l2-request hwaccel | hardware decode for FFmpeg users (Ubuntu's FFmpeg has none) |
-| mpv with Kwiboo's v4l2request patch | `mpv --hwdec=v4l2request --vo=dmabuf-wayland` |
+Pieces:
+
+| Piece | Why | Files |
+|---|---|---|
+| rockchipdrm with Igor Paunovic's VOP2 `COLOR_ENCODING`/`COLOR_RANGE` patch (lkml, not merged) | KWin puts YUV on a plane only if the plane has these properties | [`../../kernel/vop2-color-props/`](../../kernel/vop2-color-props/) |
+| KWin 6.6.7 with 3 fixes in `compositor.cpp` | limited-range video, SDR colour match in "efficiency" mode, plane assignment that checks the buffer format | [`../../packages/kwin/`](../../packages/kwin/) |
+| FFmpeg 8.0.1 with the v4l2-request hwaccel | hardware decode for FFmpeg users (Ubuntu's FFmpeg has none); waits for the compositor's GPU reads before reusing a buffer | [`../../packages/ffmpeg/`](../../packages/ffmpeg/) |
+| mpv 0.41 with Kwiboo's v4l2request patch | `mpv --hwdec=v4l2request --vo=dmabuf-wayland` | [`../../packages/mpv/`](../../packages/mpv/) |
+
+The three packages are Ubuntu's own source packages with our patches, built by
+[`../../packages/build-ubuntu-package.sh`](../../packages/README.md).
 
 GStreamer needs no change: `v4l2slh264dec ! waylandsink` already passes the frames as dmabufs.
 
@@ -108,9 +117,10 @@ Any of these sends the video back to GPU composition. Nothing warns you: playbac
 - **Rounded window corners off** (`~/.config/breezerc`: `[Common]` `RoundedCorners=false`). KWin cannot
   put a corner-clipped window on an overlay plane, and VOP2 has no underlay.
 - **Night light off.** Night light moves the screen's white point. The plane cannot apply it, so
-  KWin composites the video while night light is on.
-- Effects that draw over or transform the video window (blur behind, wobbly windows, a translucent
-  panel or window over the video) force composition while they cover it.
+  KWin composites the video while night light is on (from KWin's code; not measured).
+- Anything over the video window (the panel, mpv's OSD, another window) makes KWin composite the
+  video while it covers it (measured with the panel). Effects that transform the window or blur
+  behind it should do the same (not measured).
 - An Ubuntu `kwin` package update replaces the patched libkwin; a kernel update needs the patched
   rockchipdrm module rebuilt.
 
@@ -130,6 +140,8 @@ mainline VOP2 does not do, so it would always go through the GPU.
 
 ## Not done yet
 
-Packaging the video pieces, 10-bit video on planes, hardware H.264 encoding (no mainline driver:
-the vendor MPP stack needs the vendor `mpp_service` kernel driver, and the V4L2 stateless encoder
-interface is not merged yet), the RTC.
+- 10-bit video on planes (Panfrost cannot import NV15).
+- Hardware H.264 encoding: no mainline driver. The vendor MPP stack needs the vendor `mpp_service`
+  kernel driver, and the V4L2 stateless encoder interface is not merged yet.
+- The RTC.
+- Moving to Armbian's `edge` kernel (7.3): 6.18 takes bug fixes only from now on.

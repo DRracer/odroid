@@ -1,0 +1,104 @@
+Description: Put YUV video on DRM overlay planes on hardware without plane colour pipelines
+ 1. Treat limited-range YUV as full range when building the plane pipeline:
+    the plane converts YUV with its own range (COLOR_RANGE).
+ 2. With colour power preference "efficiency", accept an identity plane
+    pipeline when the item and the output are both SDR with the same primaries
+    and white point and the output has no HDR headroom.
+ 3. Assign overlay layers only if the layer can scan out the buffer format,
+    and do not reserve a fullscreen item for the primary plane when the
+    primary plane cannot scan it out.
+ Tested on an ODROID-M1 (RK3568 VOP2 with the COLOR_ENCODING/COLOR_RANGE
+ patch): NV12 video from mpv and GStreamer on an Esmart plane.
+Author: D.R.racer <drracer@seznam.cz>
+Forwarded: no
+Assisted-by: Claude:claude-opus-5-5
+Last-Update: 2026-12-15
+---
+diff -ru a/src/compositor.cpp b/src/compositor.cpp
+--- a/src/compositor.cpp	2026-10-16 10:52:01.000000000 +0200
++++ b/src/compositor.cpp	2026-12-15 00:37:56.237282045 +0100
+@@ -412,7 +412,48 @@
+     layer->setSourceRect(candidate->bufferSourceBox());
+     layer->setBufferTransform(candidate->bufferTransform());
+     layer->setOffloadTransform(candidate->bufferTransform().combine(backendOutput->transform().inverted()));
+-    layer->setColor(candidate->colorDescription(), candidate->renderingIntent(), ColorPipeline::create(candidate->colorDescription(), backendOutput->layerBlendingColor(), candidate->renderingIntent()));
++    // For YUV buffers the plane converts to RGB itself (COLOR_ENCODING / COLOR_RANGE, set from the
++    // layer's color description), including the expansion of limited range. The rest of the pipeline
++    // therefore starts from full range RGB; building it from the limited range description would add
++    // a clamp that keeps the pipeline from being an identity and rules out planes without color ops.
++    const auto &candidateColor = candidate->colorDescription();
++    const auto pipelineInput = candidateColor->yuvCoefficients() != YUVMatrixCoefficients::Identity
++        ? candidateColor->withYuvCoefficients(candidateColor->yuvCoefficients(), EncodingRange::Full)
++        : candidateColor;
++    ColorPipeline planePipeline = ColorPipeline::create(pipelineInput, backendOutput->layerBlendingColor(), candidate->renderingIntent());
++    // With "prefer efficiency", an SDR -> SDR plane pipeline that only differs in the transfer function
++    // (e.g. untagged video as BT.1886 vs gamma 2.2 blending) is approximated as identity, like KWin's
++    // night light fallback on the CRTC. Only if gamut and white point are (nearly) the same and the output has no
++    // headroom above reference white (no HDR headroom, no dimming via the transfer function range).
++    const auto &blending = backendOutput->layerBlendingColor();
++    const auto isSdrTf = [](const std::shared_ptr<ColorDescription> &c) {
++        const auto t = c->transferFunction().type;
++        return t == TransferFunction::sRGB || t == TransferFunction::gamma22 || t == TransferFunction::BT1886;
++    };
++    // primaries close enough to ignore (BT.601 525/625 vs BT.709 differ by ~0.015 in xy; BT.2020 by > 0.1)
++    const auto samePrimaries = [](const Colorimetry &a, const Colorimetry &b) {
++        const auto near = [](const XYZ &p, const XYZ &q) {
++            const double ps = p.X + p.Y + p.Z;
++            const double qs = q.X + q.Y + q.Z;
++            if (ps <= 0 || qs <= 0) {
++                return false;
++            }
++            return std::abs(p.X / ps - q.X / qs) < 0.02 && std::abs(p.Y / ps - q.Y / qs) < 0.02;
++        };
++        return near(a.red(), b.red()) && near(a.green(), b.green()) && near(a.blue(), b.blue()) && near(a.white(), b.white());
++    };
++    const auto noHeadroom = [](const std::shared_ptr<ColorDescription> &c) {
++        return c->maxHdrLuminance().value_or(c->referenceLuminance()) <= c->referenceLuminance() * 1.01
++            && c->transferFunction().maxLuminance <= c->referenceLuminance() * 1.01;
++    };
++    if (!planePipeline.isIdentity()
++        && backendOutput->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferEfficiency
++        && isSdrTf(pipelineInput) && isSdrTf(blending)
++        && samePrimaries(pipelineInput->containerColorimetry(), blending->containerColorimetry())
++        && noHeadroom(blending)) {
++        planePipeline = ColorPipeline{};
++    }
++    layer->setColor(candidateColor, candidate->renderingIntent(), planePipeline);
+     const bool ret = layer->importScanoutBuffer(candidate->buffer(), frame);
+     if (ret) {
+         candidate->resetDamage();
+@@ -487,12 +528,22 @@
+     auto layerIt = layers.begin();
+     int zpos = (*layerIt)->maxZpos();
+     std::unordered_map<Item *, OutputLayer *> ret;
++    const auto layerCanScanOut = [](OutputLayer *layer, Item *item) {
++        const auto surfaceItem = qobject_cast<SurfaceItem *>(item);
++        const auto attrs = surfaceItem && surfaceItem->buffer() ? surfaceItem->buffer()->dmabufAttributes() : nullptr;
++        if (!attrs) {
++            return true;
++        }
++        const auto formats = layer->supportedDrmFormats();
++        const auto it = formats.find(attrs->format);
++        return it != formats.end() && it->contains(attrs->modifier);
++    };
+     auto overlaysIt = overlays.begin();
+     for (; overlaysIt != overlays.end();) {
+         Item *item = *overlaysIt;
+         const bool compositingAllowed = qobject_cast<CursorItem *>(item) != nullptr;
+         const RectF sceneRect = item->mapToView(compositingAllowed ? item->boundingRect() : item->rect(), sceneView);
+-        if (sceneRect.contains(sceneView->viewport())) {
++        if (sceneRect.contains(sceneView->viewport()) && layerCanScanOut(sceneView->layer(), item)) {
+             // leave fullscreen direct scanout to the primary plane
+             overlaysIt++;
+             continue;
+@@ -514,6 +565,10 @@
+             layerIt++;
+             continue;
+         }
++        if (!layerCanScanOut(layer, item)) {
++            layerIt++;
++            continue;
++        }
+         const auto recommendedSizes = layer->recommendedSizes();
+         if (!recommendedSizes.isEmpty()) {
+             // it's likely that sizes other than the recommended ones won't work

@@ -11,6 +11,15 @@ line is below) and CC-BY-4.0. Source files name their licence in an `SPDX-Licens
   in `kernel/rknpu-dkms/patches/pr4/` are kgrozdanovski's, unchanged; the Makefile is based on the
   one of vitalijborissow/rk3568-npu-ODROID-M1. The rknpu driver itself (GPL-2.0, Rockchip) is not
   in this repository; `kernel/rknpu-dkms/install.sh` fetches it.
+- **VOP2 kernel patch** (`kernel/vop2-color-props/patches/`): GPL-2.0, Igor Paunovic's patch as
+  posted on lkml (`third-party/`) and our port of it to 6.18 (`6.18/`).
+- **Package patches** (`packages/*/patches/`): the licence of the files they change or add, as
+  stated in those files: FFmpeg's v4l2-request code and mpv's `video/v4l2request.c` are
+  LGPL-2.1-or-later, KWin is GPL-2.0-or-later. The binaries take the licence of the build
+  (Ubuntu builds FFmpeg with `--enable-gpl --enable-version3`, i.e. GPL-3.0-or-later). The patches
+  in `third-party/` are their authors' (Jonas Karlman, Jernej Škrabec, Boris Brezillon, Detlev
+  Casanova), unchanged except the mpv adaptation to 0.41. The build script and `package.conf`
+  files are MIT like the other scripts.
 - **Scripts, tools and configuration snippets** (`boards/*/boot/`, `kernel/*/install.sh`,
   `kernel/*/*.conf`, `userspace/`, `tools/`): MIT (Expat), Copyright (c) 2026 D.R.racer.
 - **Documentation** (`*.md`): CC-BY-4.0, Copyright (c) 2026 D.R.racer.

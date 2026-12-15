@@ -1,0 +1,100 @@
+From 08923bf0125f750bb2e25d6cd128d5fa99b1a511 Mon Sep 17 00:00:00 2001
+From: "D.R.racer" <drracer@seznam.cz>
+Date: Tue, 15 Dec 2026 08:31:10 +0100
+Subject: [PATCH] avcodec/v4l2request: Wait on dma-buf readers before reusing a
+ CAPTURE buffer
+
+V4L2 drivers do not take part in implicit sync. A compositor may send
+wl_buffer.release while its GPU job that samples the frame is still pending;
+clients are expected to rely on the fences in the dma-buf reservation object.
+Decoding the next frame into the same CAPTURE buffer then races with that
+read, which shows up on Panfrost as tile-shaped patches from two frames.
+
+Poll each exported plane for POLLOUT, which waits on all fences of the
+dma-buf, before the buffer is decoded into again. If the fences do not signal
+within 2 s, warn and decode anyway.
+
+Tested on an ODROID-M1 (RK3568 rkvdec, Panfrost) with Armbian kernel
+6.18.67, Mesa 26.0, KWin 6.6.7 and mpv 0.41 with the v4l2request hwdec RFC
+(--vo=dmabuf-wayland), a window under the KDE panel:
+- this series on FFmpeg 9.0.3 with a busy counter: without the wait 159 of
+  306 frames of a 1080p H.264 clip were decoded into a buffer that was still
+  being read and the picture showed patches from two frames; with the wait
+  it stays intact;
+- this patch on the series on FFmpeg 8.0.1 (Ubuntu 26.04 package): intact.
+
+Signed-off-by: D.R.racer <drracer@seznam.cz>
+Assisted-by: Claude:claude-opus-5-5
+---
+ libavcodec/v4l2_request.c | 39 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+
+diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
+index 36eec85402..dbfc8a9f9e 100644
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -24,8 +24,10 @@
+ #include <sys/mman.h>
+ #include <unistd.h>
+ 
++#include "libavutil/hwcontext_drm.h"
+ #include "libavutil/hwcontext_v4l2request_internal.h"
+ #include "libavutil/mem.h"
++#include "libavutil/time.h"
+ #include "decode.h"
+ #include "internal.h"
+ #include "v4l2_request.h"
+@@ -512,6 +514,40 @@ int ff_v4l2_request_reset_picture(AVCodecContext *avctx, V4L2RequestPictureConte
+     return 0;
+ }
+ 
++/*
++ * V4L2 drivers do not wait on dma-buf fences before writing a CAPTURE buffer.
++ * A compositor may still sample the previous frame in this buffer on the GPU
++ * after the application released it, relying on implicit sync. Wait until all
++ * fences of the exported planes have signalled. On timeout decode anyway: the
++ * worst case is a torn frame, not a lost one.
++ */
++static void v4l2_request_wait_on_readers(V4L2RequestContext *ctx,
++                                         AVFrame *frame, uint32_t index)
++{
++    const AVDRMFrameDescriptor *desc = (const AVDRMFrameDescriptor *)frame->data[0];
++    const int64_t deadline = av_gettime_relative() + 2000000;
++
++    for (int i = 0; i < desc->nb_objects; i++) {
++        struct pollfd pollfd = {
++            .fd = desc->objects[i].fd,
++            .events = POLLOUT,
++        };
++        int ret;
++
++        do {
++            int64_t timeout = (deadline - av_gettime_relative()) / 1000;
++            ret = poll(&pollfd, 1, FFMAX(timeout, 0));
++        } while (ret < 0 && (errno == EINTR || errno == EAGAIN));
++
++        if (ret <= 0 || !(pollfd.revents & POLLOUT)) {
++            av_log(ctx, AV_LOG_WARNING,
++                   "CAPTURE buffer %u is still being read, decoding into it anyway\n",
++                   index);
++            return;
++        }
++    }
++}
++
+ int ff_v4l2_request_start_frame(AVCodecContext *avctx,
+                                 V4L2RequestPictureContext *pic,
+                                 AVFrame *frame)
+@@ -531,6 +567,9 @@ int ff_v4l2_request_start_frame(AVCodecContext *avctx,
+     if (ret)
+         return ret;
+ 
++    // Ensure readers of the previous frame in the CAPTURE buffer are done
++    v4l2_request_wait_on_readers(ctx, frame, index);
++
+     // Wait on CAPTURE buffer in post_process() before returning to application
+     fdd->hwaccel_priv = ctx;
+     fdd->post_process = v4l2_request_post_process;
+-- 
+2.55.0
+

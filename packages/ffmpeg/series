@@ -1,0 +1,15 @@
+third-party/0001-avutil-hwcontext-Add-hwdevice-type-for-V4L2-Request-.patch
+third-party/0002-avutil-hwcontext_v4l2request-Probe-for-a-capable-med.patch
+third-party/0003-avcodec-Add-common-V4L2-Request-API-code.patch
+third-party/0004-avcodec-v4l2request-Add-common-decode-support-for-hw.patch
+third-party/0005-avcodec-Add-V4L2-Request-API-mpeg2-hwaccel.patch
+third-party/0006-avcodec-h264dec-add-ref_pic_marking-and-pic_order_cn.patch
+third-party/0007-avcodec-Add-V4L2-Request-API-h264-hwaccel.patch
+third-party/0008-avcodec-Add-V4L2-Request-API-hevc-hwaccel.patch
+third-party/0009-avcodec-Add-V4L2-Request-API-vp8-hwaccel.patch
+third-party/0010-avcodec-Add-V4L2-Request-API-vp9-hwaccel.patch
+third-party/0011-avcodec-Add-V4L2-Request-API-av1-hwaccel.patch
+third-party/0012-avutil-hwcontext_v4l2request-Add-support-for-AFBC_16.patch
+third-party/0013-avutil-hwcontext_v4l2request-Add-support-for-BROADCO.patch
+third-party/0014-hevc-Add-support-for-sps_st_rps-control.patch
+0015-avcodec-v4l2request-Wait-on-dma-buf-readers-before-r.patch
