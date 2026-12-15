@@ -37,7 +37,7 @@ Other findings with the vendor U-Boot:
 | Block | State |
 |---|---|
 | GPU | Panfrost, Mesa 26.0: Mali-G52 MC1, OpenGL 3.1; KDE on Wayland works, colours correct |
-| Display | VOP2 + HDMI, 1080p. The hardware cursor is invisible under KWin: `KWIN_FORCE_SW_CURSOR=1` in `/etc/environment` |
+| Display | VOP2 + HDMI, 1080p. KWin draws the cursor on a hardware plane (Smart1); the cursor is invisible only in Armbian's first-run configuration program |
 | Video decode | rkvdec (H.264, HEVC, VP9; Armbian patch), Hantro G1 (MPEG-2, VP8), as V4L2 stateless decoders. Ubuntu's FFmpeg 8.0 has no v4l2-request hwaccel; GStreamer 1.28 `v4l2codecs` has H.264, MPEG-2, VP8, VP9 (no H.265 element) |
 | Video encode | Hantro VEPU: JPEG only on mainline |
 | RGA | V4L2 mem2mem `rockchip-rga` |
@@ -80,6 +80,48 @@ Result on this board (8 GB, NPU at 800 MHz): YOLOv5s 640x640 int8 in 38.5 ms per
 person detector with software H.264 decoding at 24.5 fps on 640x480 clips (15.9 fps before the
 driver fixes); details in the driver README.
 
+## Zero-copy video playback (work in progress)
+
+Tested on an M1 8 GB, 2026-12-15: 1080p30 H.264, HEVC and VP9 play with 0 dropped frames, the
+player at about 7 % CPU, KWin at about 9 % and the GPU idle. The decoder's NV12 frames go straight to
+a VOP2 Esmart plane, which scales them and converts YUV to RGB. Without the plane, KWin samples the
+NV12 frame on Panfrost (20–40 ms a frame) and drops about half of the frames.
+
+Pieces (patches to be added to this repository):
+
+| Piece | Why |
+|---|---|
+| rockchipdrm with Igor Paunovic's VOP2 `COLOR_ENCODING`/`COLOR_RANGE` patch (lkml, not merged) | KWin puts YUV on a plane only if the plane has these properties |
+| libkwin 6.6.7 with 3 fixes in `compositor.cpp` | limited-range video, SDR colour match in "efficiency" mode, plane assignment that checks the buffer format |
+| FFmpeg with the LibreELEC v4l2-request hwaccel | hardware decode for FFmpeg users (Ubuntu's FFmpeg has none) |
+| mpv with Kwiboo's v4l2request patch | `mpv --hwdec=v4l2request --vo=dmabuf-wayland` |
+
+GStreamer needs no change: `v4l2slh264dec ! waylandsink` already passes the frames as dmabufs.
+
+### Settings that silently turn it off
+
+Any of these sends the video back to GPU composition. Nothing warns you: playback just drops frames.
+
+- `KWIN_USE_OVERLAYS=1` must be in the session environment (`~/.config/plasma-workspace/env/`).
+- **Display settings → Colour accuracy → Prefer efficiency.** With "prefer accuracy", KWin composites
+  every YUV buffer.
+- **Rounded window corners off** (`~/.config/breezerc`: `[Common]` `RoundedCorners=false`). KWin cannot
+  put a corner-clipped window on an overlay plane, and VOP2 has no underlay.
+- **Night light off.** Night light moves the screen's white point. The plane cannot apply it, so
+  KWin composites the video while night light is on.
+- Effects that draw over or transform the video window (blur behind, wobbly windows, a translucent
+  panel or window over the video) force composition while they cover it.
+- An Ubuntu `kwin` package update replaces the patched libkwin; a kernel update needs the patched
+  rockchipdrm module rebuilt.
+
+### 10-bit video
+
+The decoder handles HEVC Main 10 (and H.264 High 10, VP9 profile 2) and writes NV15 (packed 10-bit).
+The VOP2 Esmart planes accept NV15. KWin only offers clients the formats that Panfrost can import,
+and Panfrost imports P010 but not NV15. So mpv refuses the frames ("Format 'NV15' … is not supported
+by the compositor"). HDR (PQ, BT.2020) video on an SDR monitor would also need tone mapping, which
+mainline VOP2 does not do, so it would always go through the GPU.
+
 ## Desktop notes
 
 - Armbian's first-run wizard appends `LC_ALL`/`LANG`/`LANGUAGE` exports to `~/.bashrc`; they
@@ -88,5 +130,6 @@ driver fixes); details in the driver README.
 
 ## Not done yet
 
-The hardware cursor plane, zero-copy video playback in mpv, hardware H.264 encoding (the vendor
-MPP stack would need the vendor `rkvenc` driver), the RTC.
+Packaging the video pieces, 10-bit video on planes, hardware H.264 encoding (no mainline driver:
+the vendor MPP stack needs the vendor `mpp_service` kernel driver, and the V4L2 stateless encoder
+interface is not merged yet), the RTC.
