@@ -1,0 +1,105 @@
+From 0209c709dc44d9cca9cc75343b08366df3deadfd Mon Sep 17 00:00:00 2001
+From: "D.R.racer" <drracer@seznam.cz>
+Date: Tue, 22 Dec 2026 19:42:31 +0100
+Subject: [PATCH] v4l2: match the layout of imported encoder input buffers
+
+With output-io-mode=dmabuf-import the encoder imports the upstream buffers
+as they come and never compares their layout with the driver format: the
+layout check (gst_v4l2_object_try_import) only runs when an upstream pool
+is used. A stateless decoder hands over 1920x1088 frames (chroma at
+1920*1088, described by the video meta) for 1080p caps, so an NV12 encoder
+configured for 1920x1080 reads the chroma 8 rows too early.
+
+Run the check on the first buffer that carries a video meta, before the
+OUTPUT pool requests its buffers: the format gets the padded height and
+the padding is cropped. If the driver cannot take that layout, fail
+instead of encoding at wrong plane offsets.
+
+In gst_v4l2_object_match_buffer_layout(), after updating the format,
+require the driver layout (plane offsets and strides) to equal the
+buffer's for single-memory formats, and treat a refused crop of
+top, left or bottom padding as a mismatch.
+
+Tested on an ODROID-M1 (RK3568): v4l2slh264dec (rkvdec) into v4l2h264enc
+and v4l2h265enc (out-of-tree rkvenc driver with OUTPUT crop selection),
+1080p and 720p: dmabuf-import output bit-identical to mmap and auto;
+without driver crop support the pipeline errors out.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ sys/v4l2/gstv4l2object.c   | 24 +++++++++++++++++++++++-
+ sys/v4l2/gstv4l2videoenc.c | 23 ++++++++++++++++++++++-
+ 2 files changed, 45 insertions(+), 2 deletions(-)
+
+diff --git a/sys/v4l2/gstv4l2object.c b/sys/v4l2/gstv4l2object.c
+index 66713cb..6006a8a 100644
+--- a/sys/v4l2/gstv4l2object.c
++++ b/sys/v4l2/gstv4l2object.c
+@@ -5727,7 +5727,29 @@ gst_v4l2_object_match_buffer_layout (GstV4l2Object * obj, guint n_planes,
+         obj->align.padding_left,
+         obj->align.padding_right, obj->align.padding_bottom);
+ 
+-    gst_v4l2_object_setup_padding (obj);
++    /* Padding at the right is covered by the stride, the rest needs the crop */
++    if (!gst_v4l2_object_setup_padding (obj) && (obj->align.padding_top ||
++            obj->align.padding_left || obj->align.padding_bottom)) {
++      GST_DEBUG_OBJECT (obj->dbg_obj, "Driver did not accept the padding");
++      return FALSE;
++    }
++  }
++
++  /*
++   * The driver may have adjusted the format (e.g. refused the padded height):
++   * its plane layout must now be the buffer's, or the planes after the first
++   * would be read at the wrong offset.
++   */
++  if (need_fmt_update && obj->n_v4l2_planes == 1) {
++    for (p = 0; p < n_planes; p++) {
++      if (offset[p] != info->offset[p] || stride[p] != info->stride[p]) {
++        GST_DEBUG_OBJECT (obj->dbg_obj, "Not matching on plane %u: driver "
++            "offset %" G_GSIZE_FORMAT " stride %i, buffer offset %"
++            G_GSIZE_FORMAT " stride %i", p, info->offset[p], info->stride[p],
++            offset[p], stride[p]);
++        return FALSE;
++      }
++    }
+   }
+ 
+   return TRUE;
+diff --git a/sys/v4l2/gstv4l2videoenc.c b/sys/v4l2/gstv4l2videoenc.c
+index 8eedd46..0d8bd2e 100644
+--- a/sys/v4l2/gstv4l2videoenc.c
++++ b/sys/v4l2/gstv4l2videoenc.c
+@@ -775,7 +775,28 @@ gst_v4l2_video_enc_handle_frame (GstVideoEncoder * encoder,
+     /* Ensure input internal output pool is active */
+     GstBufferPool *opool = gst_v4l2_object_get_buffer_pool (self->v4l2output);
+     if (!gst_buffer_pool_is_active (opool)) {
+-      GstStructure *config = gst_buffer_pool_get_config (opool);
++      GstStructure *config;
++
++      /*
++       * With output-io-mode=dmabuf-import the buffers are imported as they
++       * come: match the driver's format to the layout their video meta
++       * describes (e.g. a decoder's padded height) before the buffers are
++       * requested, and fail rather than encode at wrong plane offsets.
++       */
++      if (self->v4l2output->mode == GST_V4L2_IO_DMABUF_IMPORT &&
++          frame->input_buffer &&
++          gst_buffer_get_video_meta (frame->input_buffer) &&
++          !gst_v4l2_object_try_import (self->v4l2output, frame->input_buffer)) {
++        gst_object_unref (opool);
++        GST_ELEMENT_ERROR (self, RESOURCE, SETTINGS,
++            (_("Cannot import the input buffers.")),
++            ("The driver cannot take their layout (stride, plane offsets, "
++                "padding); use output-io-mode=auto or mmap."));
++        ret = GST_FLOW_ERROR;
++        goto drop;
++      }
++
++      config = gst_buffer_pool_get_config (opool);
+       guint min = MAX (self->v4l2output->min_buffers,
+           GST_V4L2_MIN_BUFFERS (self->v4l2output));
+ 
+-- 
+2.53.0
+

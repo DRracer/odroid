@@ -10,8 +10,9 @@ working.
 | [`rockchip-mpp/`](rockchip-mpp/) | nyanmisaka/mpp `jellyfin-mpp` e5f505a2 | 1.3.9+git20250704.e5f505a2-1 | not an Ubuntu package: Rockchip's MPP library, only for the MPP encoder route of [`../kernel/rkvenc-mpp/`](../kernel/rkvenc-mpp/), together with FFmpeg +v4l2req3 (see below) |
 | [`mpv/`](mpv/) | 0.41.0-2ubuntu4 | +v4l2req1 | Kwiboo's v4l2request hwdec ([mpv-player/mpv#14511](https://github.com/mpv-player/mpv/pull/14511), closed RFC) adapted to 0.41 |
 | [`kwin/`](kwin/) | 4:6.6.7-0ubuntu0.1 | +overlays1 | ours: YUV video on overlay planes on hardware without plane colour pipelines |
+| [`gst-plugins-good/`](gst-plugins-good/) | 1.28.2-2ubuntu0.7 | +padding1 | ours: V4L2 encoders with `output-io-mode=dmabuf-import` match the layout of the imported buffers (a decoder's padded height, from its video meta) and crop the padding, or fail instead of encoding at wrong plane offsets |
 
-GStreamer needs no change. FFmpeg's `--enable-v4l2-request` also needs `libudev`.
+GStreamer's decoders need no change; the encoders' zero-copy input does (`gst-plugins-good`). FFmpeg's `--enable-v4l2-request` also needs `libudev`.
 
 Differences from Ubuntu's FFmpeg that other programs can notice:
 
@@ -70,6 +71,13 @@ The FFmpeg +v4l2req3 and +v4l2req4 packages were built with the scripts. The old
 the patched rockchipdrm) were built by hand with the same patches and `debian/` edits, and the
 script was tested with `NOBUILD=1`.
 
+- gstreamer1.0-plugins-good 1.28.2-2ubuntu0.7+padding1, built with `build-ubuntu-package.sh`
+  (Armbian 7.3.8-edge, 2026-12-22), with our V4L2 driver for the RKVENC (crop selection on its
+  OUTPUT queue; not published here yet): `v4l2slh264dec ! v4l2h264enc output-io-mode=dmabuf-import`
+  and `v4l2h265enc`, 1080p (decoder frames 1920x1088) and 720p: output bit-identical to
+  `output-io-mode=mmap` and `auto`, which copy every frame; 1080p chroma 48.8 dB against software
+  decoding, 34.5 dB with Ubuntu's package (chroma read 8 rows too early). With a driver that cannot
+  crop, the pipeline stops with an error instead.
 - ffmpeg 7:8.0.1-3ubuntu2+v4l2req4 (Armbian 7.3.8-edge, 2026-12-22), installed in place of +v4l2req3
   and the MPP packages removed: hardware decoding bit-identical to software (H.264); `scale_v4l2m2m`
   to 720p into `h264_v4l2m2m` as a normal user; `h264_v4l2m2m`/`hevc_v4l2m2m` at 722x482, 850x482
