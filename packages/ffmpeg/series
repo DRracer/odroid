@@ -14,10 +14,4 @@ third-party/0013-avutil-hwcontext_v4l2request-Add-support-for-BROADCO.patch
 third-party/0014-hevc-Add-support-for-sps_st_rps-control.patch
 0015-avcodec-v4l2request-Wait-on-dma-buf-readers-before-r.patch
 0016-avfilter-add-V4L2-M2M-deinterlace-and-scale-filters.patch
-third-party/0017-lavu-add-NV15-and-NV20-bitstream-formats-support.patch
-third-party/0018-lsws-add-NV15-and-NV20-formats-support.patch
-0019-lavu-add-RKMPP-hwcontext.patch
-third-party/0020-lavf-rkrga-add-RKRGA-scale-vpp-and-overlay-filters.patch
-third-party/0021-lavc-rkmppdec-refactor-RKMPP-decoders-and-extend-cod.patch
-third-party/0022-lavc-rkmppenc-add-RKMPP-H264-HEVC-and-MJPEG-encoders.patch
-0023-avcodec-libx264-keep-native-endian-NV20-after-AV_PIX.patch
+0017-avcodec-v4l2_m2m-honour-the-driver-s-bytesperline-for-raw-frames.patch

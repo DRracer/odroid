@@ -156,8 +156,11 @@ ffmpeg -hwaccel v4l2request -hwaccel_output_format drm_prime -i in.webm \
 | scale, convert | RGA | mainline `rockchip-rga` with [our fixes](../../kernel/rga-descriptors/) | `scale_v4l2m2m` |
 | encode H.264, HEVC | RKVENC | Rockchip's MPP driver ([`rkvenc-mpp`](../../kernel/rkvenc-mpp/)) | `h264_rkmpp`, `hevc_rkmpp` |
 
-All of it is in our FFmpeg package ([`../../packages/ffmpeg/`](../../packages/ffmpeg/), with the
-MPP library from [`../../packages/rockchip-mpp/`](../../packages/rockchip-mpp/build.sh)).
+`h264_rkmpp`/`hevc_rkmpp` need our FFmpeg package as it was up to commit
+[`2daf376`](https://github.com/DRracer/odroid/tree/2daf376/packages) (+v4l2req3, with the MPP library
+from [`../../packages/rockchip-mpp/`](../../packages/rockchip-mpp/build.sh)). The current package
+(+v4l2req4) dropped the MPP code: we now encode with a V4L2 driver for the RKVENC
+(`h264_v4l2m2m`, `hevc_v4l2m2m`), which is not published here yet.
 
 Tested on an M1 8 GB with Armbian 7.3.8-edge, 2026-12-15: FFmpeg package
 `8.0.1-3ubuntu2+v4l2req3` as a normal user, the RGA module from `kernel/rga-descriptors`,

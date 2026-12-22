@@ -16,8 +16,9 @@ and the JPEG encoder stay with their V4L2 drivers.
 | [`../../overlays/rk3568-odroid-m1-rkvenc.dts`](../../overlays/rk3568-odroid-m1-rkvenc.dts) | overlay: `mpp-srv`, `rkvenc@fdf40000` and its IOMMU |
 | `60-rockchip-mpp.rules` | udev: `/dev/mpp_service` for the `video` group |
 
-FFmpeg uses it through `h264_rkmpp` / `hevc_rkmpp` (`packages/ffmpeg`, with the MPP library from
-`packages/rockchip-mpp`).
+FFmpeg uses it through `h264_rkmpp` / `hevc_rkmpp`: our FFmpeg package +v4l2req3 as of commit
+[`2daf376`](https://github.com/DRracer/odroid/tree/2daf376/packages) (the current +v4l2req4 no longer
+has them), with the MPP library from `packages/rockchip-mpp`.
 
 Tested on an ODROID-M1 8 GB with Armbian 7.3.8-edge-rockchip64 and rkmpp-dkms `3b9c8ea`
 (2026-12-15), the module loaded by hand and the overlay applied at runtime, FFmpeg package
