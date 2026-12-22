@@ -13,6 +13,9 @@ line is below) and CC-BY-4.0. Source files name their licence in an `SPDX-Licens
   in this repository; `kernel/rknpu-dkms/install.sh` fetches it.
 - **VOP2 kernel patch** (`kernel/vop2-color-props/patches/`): GPL-2.0, Igor Paunovic's patch as
   posted on lkml (`third-party/`) and our port of it to 6.18 (`6.18/`).
+- **RK3568 decoder fix** (`kernel/rkvdec-rk356x/patches/`): GPL-2.0, ours, except the new file
+  `rkvdec-rk356x-hack.c`, GPL-2.0-or-later OR MIT like its source: its tables and built-in H.264
+  stream are Rockchip's (their kernel's MPP driver), credited in the file.
 - **RKVENC V4L2 driver** (`kernel/rkvenc-v4l2/patches/`): GPL-2.0-only, Daniel Golle's driver as
   carried by OpenWrt (`third-party/`, unchanged) and our patches to it.
 - **RGA kernel patches** (`kernel/rga-descriptors/patches/`): GPL-2.0, ours. The MPP kernel driver

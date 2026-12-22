@@ -1,0 +1,36 @@
+From 7cf8a8cce87ae6e6a50e9092625ac5319e2251dd Mon Sep 17 00:00:00 2001
+From: "D.R.racer" <drracer@seznam.cz>
+Date: Tue, 22 Dec 2026 20:28:53 +0100
+Subject: [PATCH 2/2] media: rkvdec: VDPU381: log failed decode jobs
+
+A job that ends without DEC_RDY returns its buffer with
+V4L2_BUF_FLAG_ERROR and no kernel message, and FFmpeg's v4l2request
+hwaccel and GStreamer's v4l2codecs decoders do not look at that flag:
+the frame is lost silently. Log the interrupt status, rate limited,
+when a job fails or finishes with error bits (7:3) set.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/media/platform/rockchip/rkvdec/rkvdec.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/media/platform/rockchip/rkvdec/rkvdec.c b/drivers/media/platform/rockchip/rkvdec/rkvdec.c
+index a1775ca..6ea9b1f 100644
+--- a/drivers/media/platform/rockchip/rkvdec/rkvdec.c
++++ b/drivers/media/platform/rockchip/rkvdec/rkvdec.c
+@@ -1701,6 +1701,12 @@ static irqreturn_t vdpu381_irq_handler(struct rkvdec_ctx *ctx)
+ 	status = readl(rkvdec->regs + VDPU381_REG_STA_INT);
+ 	writel(0, rkvdec->regs + VDPU381_REG_STA_INT);
+ 
++	/* Userspace rarely checks V4L2_BUF_FLAG_ERROR: leave a trace */
++	if (!(status & VDPU381_STA_INT_DEC_RDY_STA) || (status & GENMASK(7, 3)))
++		dev_warn_ratelimited(rkvdec->dev, "decode %s, status %#x\n",
++				     status & VDPU381_STA_INT_DEC_RDY_STA ?
++				     "finished with errors" : "failed", status);
++
+ 	if (status & VDPU381_STA_INT_DEC_RDY_STA) {
+ 		state = VB2_BUF_STATE_DONE;
+ 	} else {
+-- 
+2.55.0
+

@@ -15,6 +15,7 @@ these notes were first tested.
 | NPU benchmarks | - | per-phase inference timing, NPU buffer read speed | [`../../userspace/rknn-bench/`](../../userspace/rknn-bench/) |
 | Video transcoding (decode, scale, H.264/HEVC encode) | decoders only; the RGA refuses decoder frames; no H.264/HEVC encoder driver | decode, scale and encode in hardware (one CPU copy before the encoder in FFmpeg): 1080p VP9 to 720p H.264 at 116 fps ([below](#hardware-transcoding)); not for Hantro sources (VP8, MPEG-2) | [`../../kernel/rga-descriptors/`](../../kernel/rga-descriptors/), [`../../kernel/rkvenc-v4l2/`](../../kernel/rkvenc-v4l2/), [`../../packages/`](../../packages/) |
 | Video playback (H.264, HEVC, VP9) | KWin composites decoded frames on the GPU: half the frames dropped at 1080p30 | decoder frames on a VOP2 overlay plane: 0 drops, GPU idle ([below](#zero-copy-video-playback)) | [`../../kernel/vop2-color-props/`](../../kernel/vop2-color-props/), [`../../packages/`](../../packages/) |
+| H.264 hardware decoding (rkvdec) | about 4 % of sessions decode blank (the first CABAC job after the decoder powers up hangs, silently) | Rockchip's workaround in the driver (our module, 7.3.8): 0 of 150 sessions blank, 7 of 150 without it | [`../../kernel/rkvdec-rk356x/`](../../kernel/rkvdec-rk356x/) |
 
 ## Boot with Hardkernel's SPI U-Boot
 
