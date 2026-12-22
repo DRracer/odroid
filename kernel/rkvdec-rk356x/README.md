@@ -60,8 +60,8 @@ results are from the tested sources; the published ones differ in one comment li
   blank without, 0 of 150 with it; the dummy decode never timed out;
 - GStreamer `v4l2slh264dec ! v4l2h264enc` transcodes after a reboot with the module installed: 10
   of 10 good (2 of 10 blank before);
-- not tested with the fix-up on: CAVLC streams (without it, 0 of 100 failed) and several decoding
-  contexts at once;
+- with the module from `install.sh`, the fix-up on: a CAVLC (Baseline) clip 0 of 100 sessions bad;
+  three decodes at once (two CABAC, one CAVLC) in 60 rounds: 0 of 180 bad, no kernel warnings;
 - the module that `install.sh` builds from this directory: 0 of 90 sessions blank (two builds). The
   published sources differ from the tested ones in one comment line (the author credit), the
   module only in the build path compiled into it.
