@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (GPL-2.0-or-later OR MIT)
+/*
+ * ODROID-M1 (RK3568): RKVENC H.264/HEVC encoder for the V4L2 stateful driver
+ * "rockchip,rk3568-rkvenc" (OpenWrt rkvenc RFC v2 + vepu540 fixes, DKMS
+ * rkvenc-v4l2). Replaces rk3568-odroid-m1-rkvenc (vendor MPP driver): never
+ * load both, they describe the same block and share one IOMMU.
+ */
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/clock/rk3568-cru.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/power/rk3568-power.h>
+
+&{/} {
+	rkvenc: video-codec@fdf40000 {
+		compatible = "rockchip,rk3568-rkvenc";
+		reg = <0x0 0xfdf40000 0x0 0xf00>;
+		interrupts = <GIC_SPI 140 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cru ACLK_RKVENC>, <&cru HCLK_RKVENC>, <&cru CLK_RKVENC_CORE>;
+		clock-names = "axi", "ahb", "core";
+		assigned-clocks = <&cru ACLK_RKVENC>, <&cru CLK_RKVENC_CORE>;
+		assigned-clock-rates = <297000000>, <297000000>;
+		resets = <&cru SRST_A_RKVENC>, <&cru SRST_H_RKVENC>, <&cru SRST_RKVENC_CORE>;
+		reset-names = "axi", "ahb", "core";
+		iommus = <&rkvenc_mmu>;
+		power-domains = <&power RK3568_PD_RKVENC>;
+		status = "okay";
+	};
+
+	rkvenc_mmu: iommu@fdf40f00 {
+		compatible = "rockchip,rk3568-iommu";
+		reg = <0x0 0xfdf40f00 0x0 0x40>, <0x0 0xfdf40f40 0x0 0x40>;
+		interrupts = <GIC_SPI 141 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 142 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cru ACLK_RKVENC>, <&cru HCLK_RKVENC>;
+		clock-names = "aclk", "iface";
+		#iommu-cells = <0>;
+		power-domains = <&power RK3568_PD_RKVENC>;
+		status = "okay";
+	};
+};

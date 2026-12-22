@@ -1,5 +1,8 @@
 # Hardware H.264/HEVC encoder (RKVENC) with Rockchip's MPP driver
 
+On our board this route is replaced by a V4L2 driver ([`../rkvenc-v4l2/`](../rkvenc-v4l2/)), which
+stock FFmpeg and GStreamer use without a vendor library. Never install both: they bind the same block.
+
 The RK3568 has an H.264/HEVC encoder (RKVENC, up to 1080p60). Mainline Linux has no driver for it
 (the Hantro VEPU next to it encodes JPEG only). Rockchip's own driver (`rk_vcodec`,
 `/dev/mpp_service`, used through the MPP library) runs on a mainline kernel as an out-of-tree

@@ -1,0 +1,100 @@
+From e05d8e9d0b2e2d56365dc9bdfdb29a10c942bb27 Mon Sep 17 00:00:00 2001
+From: "D.R.racer" <drracer@seznam.cz>
+Date: Tue, 22 Dec 2026 20:17:37 +0100
+Subject: [PATCH 5/9] media: rockchip: rkvenc: signal V4L2_EVENT_EOS at the end
+ of a drain
+
+User space waiting for the end of a drain (FFmpeg v4l2_m2m_enc) subscribes
+to V4L2_EVENT_EOS; queue it with every CAPTURE buffer flagged LAST.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ .../platform/rockchip/rkvenc/rkvenc-v4l2.c    | 24 ++++++++++++++++++-
+ .../media/platform/rockchip/rkvenc/rkvenc.c   |  2 ++
+ .../media/platform/rockchip/rkvenc/rkvenc.h   |  1 +
+ 3 files changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
+index e374cfb..25f07c7 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
+@@ -264,6 +264,7 @@ static void rkvenc_buf_queue(struct vb2_buffer *vb)
+ 			vb2_set_plane_payload(vb, 0, 0);
+ 			vbuf->field = V4L2_FIELD_NONE;
+ 			v4l2_m2m_last_buffer_done(ctx->m2m_ctx, vbuf);
++			rkvenc_signal_eos(ctx);
+ 			return;
+ 		}
+ 
+@@ -878,6 +879,27 @@ static int rkvenc_g_parm(struct file *file, void *priv,
+ 	return 0;
+ }
+ 
++/* The CAPTURE buffer flagged LAST ends a drain: tell user space waiting for V4L2_EVENT_EOS */
++void rkvenc_signal_eos(struct rkvenc_ctx *ctx)
++{
++	static const struct v4l2_event eos = {
++		.type = V4L2_EVENT_EOS,
++	};
++
++	v4l2_event_queue_fh(&ctx->fh, &eos);
++}
++
++static int rkvenc_subscribe_event(struct v4l2_fh *fh,
++				  const struct v4l2_event_subscription *sub)
++{
++	switch (sub->type) {
++	case V4L2_EVENT_EOS:
++		return v4l2_event_subscribe(fh, sub, 0, NULL);
++	default:
++		return v4l2_ctrl_subscribe_event(fh, sub);
++	}
++}
++
+ static int rkvenc_vidioc_encoder_cmd(struct file *file, void *priv,
+ 				     struct v4l2_encoder_cmd *cmd)
+ {
+@@ -1005,7 +1027,7 @@ static const struct v4l2_ioctl_ops rkvenc_v4l2_ioctl_ops = {
+ 	.vidioc_encoder_cmd = rkvenc_vidioc_encoder_cmd,
+ 	.vidioc_try_encoder_cmd = v4l2_m2m_ioctl_try_encoder_cmd,
+ 
+-	.vidioc_subscribe_event = v4l2_ctrl_subscribe_event,
++	.vidioc_subscribe_event = rkvenc_subscribe_event,
+ 	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
+ };
+ 
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc.c b/drivers/media/platform/rockchip/rkvenc/rkvenc.c
+index 265ffa0..3e631f8 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc.c
+@@ -201,6 +201,7 @@ static void rkvenc_job_done(struct rkvenc_dev *dev, struct rkvenc_ctx *ctx,
+ 	if (v4l2_m2m_is_last_draining_src_buf(ctx->m2m_ctx, src)) {
+ 		dst->flags |= V4L2_BUF_FLAG_LAST;
+ 		v4l2_m2m_mark_stopped(ctx->m2m_ctx);
++		rkvenc_signal_eos(ctx);
+ 	}
+ 
+ 	rkvenc_rc_update(ctx, payload, qp_avg, frame_type);
+@@ -244,6 +245,7 @@ void rkvenc_job_fail(struct rkvenc_dev *dev, struct rkvenc_ctx *ctx,
+ 		dst->flags |= V4L2_BUF_FLAG_LAST;
+ 		v4l2_m2m_buf_done(dst, VB2_BUF_STATE_DONE);
+ 		v4l2_m2m_mark_stopped(ctx->m2m_ctx);
++		rkvenc_signal_eos(ctx);
+ 	}
+ 
+ 	src = v4l2_m2m_src_buf_remove(ctx->m2m_ctx);
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc.h b/drivers/media/platform/rockchip/rkvenc/rkvenc.h
+index c3e30fa..a985f34 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc.h
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc.h
+@@ -179,6 +179,7 @@ struct rkvenc_ctx {
+ 
+ /* rkvenc.c */
+ int rkvenc_hw_run(struct rkvenc_dev *dev, const struct rkvenc_frame *f);
++void rkvenc_signal_eos(struct rkvenc_ctx *ctx);
+ void rkvenc_hw_status_read(struct rkvenc_dev *dev, u32 *int_sta, u32 *bytes,
+ 			   u32 *qp_sum);
+ void rkvenc_hw_recover(struct rkvenc_dev *dev);
+-- 
+2.55.0
+

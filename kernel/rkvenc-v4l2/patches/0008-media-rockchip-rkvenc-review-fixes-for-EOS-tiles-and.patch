@@ -1,0 +1,127 @@
+From 0eb0ed300c2c5c0c3e108ca272531bbc1d5567d8 Mon Sep 17 00:00:00 2001
+From: "D.R.racer" <drracer@seznam.cz>
+Date: Tue, 22 Dec 2026 20:17:38 +0100
+Subject: [PATCH 8/9] media: rockchip: rkvenc: review fixes for EOS, tiles and
+ stride
+
+- EOS: also on V4L2_ENC_CMD_STOP with nothing in flight (the m2m core
+  flags a queued CAPTURE buffer LAST inside the ioctl), and only after
+  the LAST buffer is done.
+- Tiles: wait for a watchdog run that already started before the next
+  tile; no WARN when a later tile finds the bitstream buffer full; the
+  rate-control bit target per block is over the whole picture.
+- Stride: cap bytesperline at 4 x the maximum width.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ .../media/platform/rockchip/rkvenc/rkvenc-v4l2.c   | 12 ++++++++++--
+ .../platform/rockchip/rkvenc/rkvenc-vepu541.c      |  4 ++--
+ drivers/media/platform/rockchip/rkvenc/rkvenc.c    | 14 +++++++++++---
+ 3 files changed, 23 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
+index ce431f0..99c90c7 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
+@@ -718,7 +718,7 @@ static void rkvenc_try_fmt_vid_out(struct rkvenc_ctx *ctx, struct v4l2_format *f
+ 
+ 	/* The source stride register takes any even number of bytes */
+ 	bpl = max(pix->plane_fmt[0].bytesperline, pix->width);
+-	bpl = min_t(u32, ALIGN(bpl, 2), 65535);
++	bpl = min_t(u32, ALIGN(bpl, 2), 4 * ctx->dev->max_width);
+ 	pix->plane_fmt[0].bytesperline = bpl;
+ 	if (fmt->num_planes == 2) {
+ 		pix->plane_fmt[0].sizeimage = bpl * pix->height;
+@@ -904,9 +904,17 @@ static int rkvenc_subscribe_event(struct v4l2_fh *fh,
+ static int rkvenc_vidioc_encoder_cmd(struct file *file, void *priv,
+ 				     struct v4l2_encoder_cmd *cmd)
+ {
++	struct rkvenc_ctx *ctx = fh_to_rkvenc_ctx(file->private_data);
++	int ret;
++
+ 	if (cmd->cmd != V4L2_ENC_CMD_STOP && cmd->cmd != V4L2_ENC_CMD_START)
+ 		return -EINVAL;
+-	return v4l2_m2m_ioctl_encoder_cmd(file, priv, cmd);
++	ret = v4l2_m2m_ioctl_encoder_cmd(file, priv, cmd);
++	/* With nothing in flight the m2m core flags a queued CAPTURE buffer LAST right here */
++	if (!ret && cmd->cmd == V4L2_ENC_CMD_STOP &&
++	    v4l2_m2m_has_stopped(ctx->m2m_ctx))
++		rkvenc_signal_eos(ctx);
++	return ret;
+ }
+ 
+ static int rkvenc_queue_init(void *priv, struct vb2_queue *src_vq,
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541.c b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541.c
+index 4a0a5f9..c0b420f 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541.c
+@@ -201,10 +201,10 @@ int rkvenc_vepu541_img_build(const struct rkvenc_frame *f,
+ 	} else {
+ 		u32 wc = DIV_ROUND_UP(f->src.width, 64), cols = f->hevc.seq->tile_cols;
+ 
+-		/* Rate control runs per job, i.e. per tile column */
++		/* Rows of rate control are rows of the tile column coded by this job */
+ 		row_blocks = rkvenc_hevc_tile_start(wc, cols, f->tile + 1) -
+ 			     rkvenc_hevc_tile_start(wc, cols, f->tile);
+-		blocks = row_blocks * DIV_ROUND_UP(f->src.height, 64);
++		blocks = wc * DIV_ROUND_UP(f->src.height, 64);
+ 		rkvenc_vepu541_hevc_build(f, img);
+ 	}
+ 
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc.c b/drivers/media/platform/rockchip/rkvenc/rkvenc.c
+index 3e631f8..ed5ffc8 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc.c
+@@ -42,8 +42,11 @@ static int rkvenc_hw_start(struct rkvenc_dev *dev)
+ 	int ret;
+ 
+ 	ret = rkvenc_vepu541_img_build(f, img);
+-	if (WARN_ON(ret))
++	if (ret) {
++		/* Tile 0 is checked by the caller; a later tile may find the bitstream full */
++		WARN_ON(!f->tile);
+ 		return ret;
++	}
+ 
+ 	/* INT_STA keeps its bits across a start */
+ 	writel(RKVENC_INT_ALL, regs + RKVENC_INT_CLR);
+@@ -184,6 +187,7 @@ static void rkvenc_job_done(struct rkvenc_dev *dev, struct rkvenc_ctx *ctx,
+ 	u8 frame_type = ctx->cur_intra ? 0 : 1;
+ 	struct vb2_v4l2_buffer *src, *dst;
+ 	struct v4l2_ctrl *avg_qp;
++	bool last = false;
+ 	u8 qp_avg;
+ 
+ 	src = v4l2_m2m_next_src_buf(ctx->m2m_ctx);
+@@ -201,7 +205,7 @@ static void rkvenc_job_done(struct rkvenc_dev *dev, struct rkvenc_ctx *ctx,
+ 	if (v4l2_m2m_is_last_draining_src_buf(ctx->m2m_ctx, src)) {
+ 		dst->flags |= V4L2_BUF_FLAG_LAST;
+ 		v4l2_m2m_mark_stopped(ctx->m2m_ctx);
+-		rkvenc_signal_eos(ctx);
++		last = true;
+ 	}
+ 
+ 	rkvenc_rc_update(ctx, payload, qp_avg, frame_type);
+@@ -214,6 +218,9 @@ static void rkvenc_job_done(struct rkvenc_dev *dev, struct rkvenc_ctx *ctx,
+ 
+ 	v4l2_m2m_buf_done_and_job_finish(dev->m2m_dev, ctx->m2m_ctx,
+ 					 VB2_BUF_STATE_DONE);
++	/* After the LAST buffer is done: the event says it can be dequeued */
++	if (last)
++		rkvenc_signal_eos(ctx);
+ }
+ 
+ /*
+@@ -308,7 +315,8 @@ static irqreturn_t rkvenc_irq_thread(int irq, void *priv)
+ 	dev->job_running = false;
+ 	spin_unlock_irqrestore(&dev->irq_lock, flags);
+ 
+-	cancel_delayed_work(&dev->watchdog);
++	/* A watchdog run that already started must not hit the next tile's job */
++	cancel_delayed_work_sync(&dev->watchdog);
+ 
+ 	rkvenc_hw_status_read(dev, &int_sta, &bytes, &qp_sum);
+ 
+-- 
+2.55.0
+

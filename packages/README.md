@@ -73,7 +73,7 @@ script was tested with `NOBUILD=1`.
 
 - gstreamer1.0-plugins-good 1.28.2-2ubuntu0.7+padding1, built with `build-ubuntu-package.sh`
   (Armbian 7.3.8-edge, 2026-12-22), with our V4L2 driver for the RKVENC (crop selection on its
-  OUTPUT queue; not published here yet): `v4l2slh264dec ! v4l2h264enc output-io-mode=dmabuf-import`
+  OUTPUT queue, [`../kernel/rkvenc-v4l2/`](../kernel/rkvenc-v4l2/)): `v4l2slh264dec ! v4l2h264enc output-io-mode=dmabuf-import`
   and `v4l2h265enc`, 1080p (decoder frames 1920x1088) and 720p: output bit-identical to
   `output-io-mode=mmap` and `auto`, which copy every frame; 1080p chroma 48.8 dB against software
   decoding, 34.5 dB with Ubuntu's package (chroma read 8 rows too early). With a driver that cannot
@@ -83,7 +83,7 @@ script was tested with `NOBUILD=1`.
   to 720p into `h264_v4l2m2m` as a normal user; `h264_v4l2m2m`/`hevc_v4l2m2m` at 722x482, 850x482
   and 1922x1082 50-52 / 50-51 / 41-42 dB against the source (8.6 dB with +v4l2req3 when the RGA
   node was probed before the encoder); 1080p encode output bit-identical. The encoder is the V4L2
-  RKVENC driver we run on this board (not published here yet).
+  RKVENC driver ([`../kernel/rkvenc-v4l2/`](../kernel/rkvenc-v4l2/), patches up to 0008).
 - ffmpeg 7:8.0.1-3ubuntu2+v4l2req3, built with `build-ubuntu-package.sh` after
   `rockchip-mpp/build.sh` (Armbian 7.3.8-edge, 2026-12-15): hardware decoding still bit-identical
   to software (H.264, HEVC, VP9); `scale_v4l2m2m` and `h264_rkmpp`/`hevc_rkmpp` as a normal user,

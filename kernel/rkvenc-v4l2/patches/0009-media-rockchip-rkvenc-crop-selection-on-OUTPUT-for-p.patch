@@ -1,0 +1,234 @@
+From dd6ef5f6796d329a1602ceccf87ae4cc1629fb85 Mon Sep 17 00:00:00 2001
+From: "D.R.racer" <drracer@seznam.cz>
+Date: Tue, 22 Dec 2026 20:17:38 +0100
+Subject: [PATCH 9/9] media: rockchip: rkvenc: crop selection on OUTPUT for
+ padded source buffers
+
+A stateless decoder hands over its frames with the height aligned
+(rkvdec: 1920x1088 for 1080p, chroma at 1920*1088). With a single-plane
+NV12 format the encoder takes the chroma at bytesperline * height, so
+importing such a frame into a 1920x1080 format reads the chroma 8 rows
+too early.
+
+As in the stateful encoder interface, let the OUTPUT format describe the
+buffer layout and the CROP selection on OUTPUT the picture to encode:
+- S_FMT(OUTPUT) takes up to 64 rows of padding beyond the largest
+  picture (padding columns go into bytesperline) and resets the crop to
+  the whole picture within the limits;
+- G/S_SELECTION CROP, CROP_DEFAULT and CROP_BOUNDS on OUTPUT, at (0,0),
+  even sizes; refused while OUTPUT streams or CAPTURE has buffers, as
+  the crop is the coded size;
+- the chroma address uses the format height, the encoded size the crop;
+- ENUM_FRAMESIZES reports the picture sizes the encoder takes, so that
+  the larger format limit does not end up in user space caps.
+
+Tested on ODROID-M1 (RK3568): the same 60 frames laid out with 1080,
+1088 and 1152 rows (0xFF padding) and a 1920x1080 crop encode to
+bit-identical H.264 and HEVC streams; GStreamer v4l2slh264dec !
+v4l2h264enc output-io-mode=dmabuf-import (with a GStreamer patch that
+matches the import layout) is bit-identical to the copying modes.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ .../platform/rockchip/rkvenc/rkvenc-v4l2.c    | 117 ++++++++++++++++--
+ .../media/platform/rockchip/rkvenc/rkvenc.h   |   4 +
+ 2 files changed, 114 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
+index 99c90c7..cdb5baa 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
+@@ -183,7 +183,7 @@ static void rkvenc_update_blocks(struct rkvenc_ctx *ctx)
+ static u32 rkvenc_output_plane_size(struct rkvenc_ctx *ctx, unsigned int plane)
+ {
+ 	u32 bpl = ctx->bytesperline;
+-	u32 h = ctx->height;
++	u32 h = ctx->src_height;
+ 
+ 	if (ctx->src_num_planes == 1)
+ 		return bpl * h * 3 / 2;
+@@ -435,7 +435,7 @@ static void rkvenc_device_run(void *priv)
+ 	f.src.plane[0] = lower_32_bits(
+ 		vb2_dma_contig_plane_dma_addr(&src->vb2_buf, 0));
+ 	if (ctx->src_num_planes == 1)
+-		f.src.plane[1] = f.src.plane[0] + ctx->bytesperline * ctx->height;
++		f.src.plane[1] = f.src.plane[0] + ctx->bytesperline * ctx->src_height;
+ 	else
+ 		f.src.plane[1] = lower_32_bits(
+ 			vb2_dma_contig_plane_dma_addr(&src->vb2_buf, 1) +
+@@ -712,8 +712,13 @@ static void rkvenc_try_fmt_vid_out(struct rkvenc_ctx *ctx, struct v4l2_format *f
+ 	}
+ 
+ 	pix->field = V4L2_FIELD_NONE;
++	/*
++	 * The format is the buffer layout: allow a decoder's alignment padding
++	 * (up to 64 rows; padding columns go into bytesperline) below the
++	 * largest picture; the crop keeps the encoded size within the limits.
++	 */
+ 	pix->width = clamp(round_up(pix->width, 2), 16, ctx->dev->max_width);
+-	pix->height = clamp(round_up(pix->height, 2), 16, ctx->dev->max_height);
++	pix->height = clamp(round_up(pix->height, 2), 16, ctx->dev->max_height + 64);
+ 	pix->num_planes = fmt->num_planes;
+ 
+ 	/* The source stride register takes any even number of bytes */
+@@ -791,8 +796,11 @@ static int rkvenc_s_fmt_vid_out(struct file *file, void *priv,
+ 	rkvenc_try_fmt_vid_out(ctx, f);
+ 	ctx->src_fourcc = f->fmt.pix_mp.pixelformat;
+ 	ctx->src_num_planes = f->fmt.pix_mp.num_planes;
+-	ctx->width = f->fmt.pix_mp.width;
+-	ctx->height = f->fmt.pix_mp.height;
++	ctx->src_width = f->fmt.pix_mp.width;
++	ctx->src_height = f->fmt.pix_mp.height;
++	/* A new layout resets the crop to the whole picture, within the limits */
++	ctx->width = min(ctx->src_width, ctx->dev->max_width);
++	ctx->height = min(ctx->src_height, ctx->dev->max_height);
+ 	ctx->bytesperline = f->fmt.pix_mp.plane_fmt[0].bytesperline;
+ 	return 0;
+ }
+@@ -825,8 +833,13 @@ static int rkvenc_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
+ 		pix->pixelformat = ctx->coded_fourcc;
+ 		pix->num_planes = 1;
+ 	}
+-	pix->width = ctx->width;
+-	pix->height = ctx->height;
++	if (V4L2_TYPE_IS_OUTPUT(f->type)) {
++		pix->width = ctx->src_width;
++		pix->height = ctx->src_height;
++	} else {
++		pix->width = ctx->width;
++		pix->height = ctx->height;
++	}
+ 	pix->field = V4L2_FIELD_NONE;
+ 
+ 	if (V4L2_TYPE_IS_OUTPUT(f->type)) {
+@@ -844,6 +857,91 @@ static int rkvenc_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
+ 	return 0;
+ }
+ 
++/* The picture sizes the encoder takes; a padded OUTPUT layout may be larger */
++static int rkvenc_enum_framesizes(struct file *file, void *priv,
++				  struct v4l2_frmsizeenum *fs)
++{
++	struct rkvenc_ctx *ctx = fh_to_rkvenc_ctx(file->private_data);
++
++	if (fs->index)
++		return -EINVAL;
++	if (!rkvenc_find_fmt(rkvenc_output_fmts, ARRAY_SIZE(rkvenc_output_fmts),
++			     fs->pixel_format) &&
++	    !rkvenc_find_fmt(rkvenc_capture_fmts, ARRAY_SIZE(rkvenc_capture_fmts),
++			     fs->pixel_format))
++		return -EINVAL;
++
++	fs->type = V4L2_FRMSIZE_TYPE_STEPWISE;
++	fs->stepwise.min_width = 16;
++	fs->stepwise.max_width = ctx->dev->max_width;
++	fs->stepwise.step_width = 2;
++	fs->stepwise.min_height = 16;
++	fs->stepwise.max_height = ctx->dev->max_height;
++	fs->stepwise.step_height = 2;
++	return 0;
++}
++
++/*
++ * The OUTPUT format describes the source buffers, which may be padded (a
++ * decoder's 1920x1088 frame); the crop rectangle on OUTPUT is the picture that
++ * is encoded. Only crops at (0,0) are supported.
++ */
++static int rkvenc_g_selection(struct file *file, void *priv,
++			      struct v4l2_selection *s)
++{
++	struct rkvenc_ctx *ctx = fh_to_rkvenc_ctx(file->private_data);
++
++	/* The core passes the single-planar type for the MPLANE queues */
++	if (s->type != V4L2_BUF_TYPE_VIDEO_OUTPUT)
++		return -EINVAL;
++
++	s->r.left = 0;
++	s->r.top = 0;
++	switch (s->target) {
++	case V4L2_SEL_TGT_CROP:
++		s->r.width = ctx->width;
++		s->r.height = ctx->height;
++		return 0;
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++		s->r.width = min(ctx->src_width, ctx->dev->max_width);
++		s->r.height = min(ctx->src_height, ctx->dev->max_height);
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int rkvenc_s_selection(struct file *file, void *priv,
++			      struct v4l2_selection *s)
++{
++	struct rkvenc_ctx *ctx = fh_to_rkvenc_ctx(file->private_data);
++	struct vb2_queue *out_vq, *cap_vq;
++	u32 w, h;
++
++	if (s->type != V4L2_BUF_TYPE_VIDEO_OUTPUT || s->target != V4L2_SEL_TGT_CROP)
++		return -EINVAL;
++
++	out_vq = v4l2_m2m_get_vq(ctx->m2m_ctx, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++	cap_vq = v4l2_m2m_get_vq(ctx->m2m_ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
++	/* The crop is the coded size: reference and bitstream buffers depend on it */
++	if (vb2_is_streaming(out_vq) || vb2_is_busy(cap_vq))
++		return -EBUSY;
++
++	/* Even sizes like S_FMT; the extra row or column repeats the edge */
++	w = clamp_t(u32, round_up(s->r.width, 2), 16,
++		    min(ctx->src_width, ctx->dev->max_width));
++	h = clamp_t(u32, round_up(s->r.height, 2), 16,
++		    min(ctx->src_height, ctx->dev->max_height));
++	s->r.left = 0;
++	s->r.top = 0;
++	s->r.width = w;
++	s->r.height = h;
++	ctx->width = w;
++	ctx->height = h;
++	return 0;
++}
++
+ static int rkvenc_s_parm(struct file *file, void *priv,
+ 			 struct v4l2_streamparm *a)
+ {
+@@ -967,6 +1065,8 @@ static int rkvenc_open(struct file *filp)
+ 	ctx->src_num_planes = 1;
+ 	ctx->width = 1920;
+ 	ctx->height = 1080;
++	ctx->src_width = 1920;
++	ctx->src_height = 1080;
+ 	ctx->bytesperline = ALIGN(1920, 16);
+ 	ctx->fps = 30;
+ 	mutex_init(&ctx->vlock);
+@@ -1019,6 +1119,9 @@ static const struct v4l2_ioctl_ops rkvenc_v4l2_ioctl_ops = {
+ 	.vidioc_s_fmt_vid_out_mplane = rkvenc_s_fmt_vid_out,
+ 	.vidioc_g_fmt_vid_cap_mplane = rkvenc_g_fmt,
+ 	.vidioc_g_fmt_vid_out_mplane = rkvenc_g_fmt,
++	.vidioc_g_selection = rkvenc_g_selection,
++	.vidioc_enum_framesizes = rkvenc_enum_framesizes,
++	.vidioc_s_selection = rkvenc_s_selection,
+ 
+ 	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
+ 	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc.h b/drivers/media/platform/rockchip/rkvenc/rkvenc.h
+index a985f34..647d186 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc.h
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc.h
+@@ -128,8 +128,12 @@ struct rkvenc_ctx {
+ 	u32 src_fourcc;
+ 	u32 coded_fourcc;
+ 	enum rkvenc_codec codec;
++	/* encoded size: the OUTPUT crop rectangle, at (0,0) */
+ 	u32 width;
+ 	u32 height;
++	/* OUTPUT buffer layout (format); may be padded beyond the crop */
++	u32 src_width;
++	u32 src_height;
+ 	u32 bytesperline;
+ 	u32 src_cfmt;
+ 
+-- 
+2.55.0
+

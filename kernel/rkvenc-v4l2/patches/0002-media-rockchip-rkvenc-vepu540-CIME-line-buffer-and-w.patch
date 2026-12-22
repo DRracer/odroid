@@ -1,0 +1,152 @@
+From 1e4f262f88abf0862721e2cfdb79e5501a73b7b2 Mon Sep 17 00:00:00 2001
+From: "D.R.racer" <drracer@seznam.cz>
+Date: Tue, 22 Dec 2026 20:17:37 +0100
+Subject: [PATCH 2/9] media: rockchip: rkvenc: vepu540 CIME line buffer and
+ wide H.264 pictures
+
+RK3566/RK3568 (vepu540) differ from vepu541 in two places that the
+driver did not handle (MPP hal_h264e_vepu541.c, is_vepu540):
+
+- CIME RAM: cme_linebuf_w and a RAM A height derived from it. With the
+  vepu541 values 1080p testsrc2 loses 2.2 dB, 2560x1440 drifts.
+- H.264 wider than 1920 needs one slice per macroblock row without
+  SLI_CRS_EN, otherwise every picture is garbage; in that mode the
+  hardware does not deblock across slice edges, so the slice header
+  must carry disable_deblocking_filter_idc 2 (with idc 0 the decoded
+  pictures drift from 42 to 19 dB within 300 frames).
+
+Tested on ODROID-M1 (RK3568), 300-frame GOP, ffmpeg h264_v4l2m2m:
+2560x1440 Tatra footage 43.7 dB avg / 41.5 min, testsrc2 46.5 / 45.6;
+1920x1080 unchanged or better.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ .../platform/rockchip/rkvenc/rkvenc-v4l2.c    |  1 +
+ .../rockchip/rkvenc/rkvenc-vepu541-h264.c     | 47 ++++++++++++++++++-
+ .../rockchip/rkvenc/rkvenc-vepu541-regs.h     |  6 +++
+ .../platform/rockchip/rkvenc/rkvenc-vepu541.h |  1 +
+ 4 files changed, 53 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
+index 8cb36a8..94ee157 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
+@@ -423,6 +423,7 @@ static void rkvenc_device_run(void *priv)
+ 	ctx->cur_prepend = hdr_len;
+ 
+ 	f.codec = ctx->codec;
++	f.vepu540 = dev->variant->vepu540;
+ 	f.intra = idr;
+ 	f.referenced = true;
+ 	f.src.width = ctx->width;
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-h264.c b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-h264.c
+index ffa298f..6f6b960 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-h264.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-h264.c
+@@ -45,6 +45,28 @@ static void h264_me_build(const struct rkvenc_frame *f, struct rkvenc_img *img)
+ 		      FIELD_PREP(RKVENC_ME_CNST_MV_LIMIT, 2) |
+ 		      FIELD_PREP(RKVENC_ME_CNST_PMV_NUM, 2));
+ 
++	if (f->vepu540) {
++		/*
++		 * vepu540 has a CIME line buffer of cme_linebuf_w x 64 pixels; RAM A height and size follow
++		 * from it (MPP hal_h264e_vepu541.c setup_vepu541_me, is_vepu540). The vepu541 values below
++		 * make P pictures drift at 2560 wide (42 -> 28 dB within 60 frames).
++		 */
++		u32 lb = ALIGN(w16, 64) / 64, h = 1, scope, rows;
++
++		while (1296 > (h - 1) * lb * 4 + (18 - h) * 4 * 7 && h < 17)
++			h++;
++		if (1296 < (h - 1) * lb * 4 + (18 - h) * 4 * 7)
++			h--;
++		scope = (srch_h + 3) / 4 * 2 + 1;
++		rows = min(2 * srch_v + 1, h);
++		rkvenc_img_l1(img, RKVENC_ME_RAM,
++			      FIELD_PREP(RKVENC_ME_RAM_CME_RAMA_MAX,
++					 w64 * (rows - 1) + (w64 >= scope ? scope : w64 * 2)) |
++			      FIELD_PREP(RKVENC_ME_RAM_CME_RAMA_H, h) |
++			      FIELD_PREP(RKVENC_ME_RAM_CME_LINEBUF_W, lb));
++		return;
++	}
++
+ 	rama_h = 17;
+ 	for (i = 0; i < ARRAY_SIZE(h264_rama_h_width); i++) {
+ 		if (w16 > h264_rama_h_width[i]) {
+@@ -107,7 +129,12 @@ static void h264_syntax_build(const struct rkvenc_frame *f,
+ 				 f->intra ? pic->idr_pic_id : 0) |
+ 		      FIELD_PREP(RKVENC_H264_SLI1_POC_LSB, pic->poc_lsb));
+ 
+-	sli2 = FIELD_PREP(RKVENC_H264_SLI2_DIS_DBLK_IDC, seq->dblk_idc);
++	/*
++	 * With the forced slice split (vepu540, > 1920 wide) the hardware does not filter across the slice
++	 * edges; a stream signalling idc 0 then drifts in every P picture (42 -> 19 dB in 300 frames).
++	 */
++	sli2 = FIELD_PREP(RKVENC_H264_SLI2_DIS_DBLK_IDC,
++			  f->vepu540 && ALIGN(f->src.width, 16) > 1920 && seq->dblk_idc == 0 ? 2 : seq->dblk_idc);
+ 	sli2 |= FIELD_PREP(RKVENC_H264_SLI2_ALPH_OFST,
+ 			   rkvenc_s2u(seq->alpha_offset, 4));
+ 	sli2 |= FIELD_PREP(RKVENC_H264_SLI2_BETA_OFST,
+@@ -200,7 +227,23 @@ void rkvenc_vepu541_h264_build(const struct rkvenc_frame *f,
+ 	 * Without SLI_CRS_EN every H.264 picture decodes as garbage (PSNR ~9 dB from the IDR on, RK3568);
+ 	 * the vendor MPP sets it for every H.264 frame (it clears it only for its forced slice split).
+ 	 */
+-	rkvenc_img_l1(img, RKVENC_SRC_PROC2, RKVENC_SRC_PROC2_SLI_CRS_EN);
++	if (f->vepu540 && w16 > 1920) {
++		/*
++		 * vepu540 codes H.264 pictures wider than 1920 only with one slice per macroblock row and
++		 * without SLI_CRS_EN (MPP setup_vepu540_force_slice_split); without it every picture is garbage.
++		 */
++		rkvenc_img_l1(img, RKVENC_SLI_SPLT,
++			      RKVENC_SLI_SPLT_EN | RKVENC_SLI_SPLT_MODE |
++			      FIELD_PREP(RKVENC_SLI_SPLT_MAX_NUM_M1, 500) | RKVENC_SLI_SPLT_FLSH |
++			      FIELD_PREP(RKVENC_SLI_SPLT_CNUM_M1, w16 / 16 - 1));
++		rkvenc_img_l1(img, RKVENC_SLI_BYTE, 0);
++		rkvenc_img_l1(img, RKVENC_SRC_PROC2, 0);
++	} else {
++		/* the image is reused across contexts: clear what a wide context may have set */
++		rkvenc_img_l1(img, RKVENC_SLI_SPLT, 0);
++		rkvenc_img_l1(img, RKVENC_SLI_BYTE, 0);
++		rkvenc_img_l1(img, RKVENC_SRC_PROC2, RKVENC_SRC_PROC2_SLI_CRS_EN);
++	}
+ 
+ 	rkvenc_img_l1(img, RKVENC_KLUT_OFST, f->intra ? 0 : 3);
+ 	for (i = 0; i < RKVENC_KLUT_WORDS; i++)
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-regs.h b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-regs.h
+index f2f8ffe..35e3af1 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-regs.h
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-regs.h
+@@ -120,6 +120,11 @@
+ #define RKVENC_ADR_BSBS				0x158
+ 
+ #define RKVENC_SLI_SPLT				0x15c
++#define   RKVENC_SLI_SPLT_EN			BIT(0)
++#define   RKVENC_SLI_SPLT_MODE			BIT(1)
++#define   RKVENC_SLI_SPLT_MAX_NUM_M1		GENMASK(12, 3)
++#define   RKVENC_SLI_SPLT_FLSH			BIT(13)
++#define   RKVENC_SLI_SPLT_CNUM_M1		GENMASK(31, 16)
+ #define RKVENC_SLI_BYTE				0x160
+ 
+ #define RKVENC_ME_RNGE				0x164
+@@ -139,6 +144,7 @@
+ #define   RKVENC_ME_RAM_CME_RAMA_MAX		GENMASK(10, 0)
+ #define   RKVENC_ME_RAM_CME_RAMA_H		GENMASK(15, 11)
+ #define   RKVENC_ME_RAM_CACH_L2_MAP		GENMASK(17, 16)
++#define   RKVENC_ME_RAM_CME_LINEBUF_W		GENMASK(25, 18)	/* vepu540 */
+ 
+ #define RKVENC_IPRD_CSTS			0x194
+ #define   RKVENC_IPRD_CSTS_VTHD_Y		GENMASK(11, 0)
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541.h b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541.h
+index 33a1340..271df51 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541.h
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541.h
+@@ -113,6 +113,7 @@ struct rkvenc_frame {
+ 	bool aq;
+ 	const struct rkvenc_rc *rc;
+ 	u32 wdg_vs_load;
++	bool vepu540;	/* RK3566/RK3568: CIME line buffer and wide-frame slice split differ */
+ 	union {
+ 		struct rkvenc_h264_pic h264;
+ 		struct rkvenc_hevc_pic hevc;
+-- 
+2.55.0
+

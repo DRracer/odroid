@@ -1,0 +1,50 @@
+From 3a0795aaef6f80f49c17fc71f94d24b40311ae82 Mon Sep 17 00:00:00 2001
+From: "D.R.racer" <drracer@seznam.cz>
+Date: Tue, 22 Dec 2026 20:17:37 +0100
+Subject: [PATCH 1/9] media: rockchip: rkvenc: set SLI_CRS_EN for H.264
+
+Without bit 31 of 0x05c every H.264 picture decodes as garbage (PSNR ~9 dB
+from the IDR on, RK3568, profiles 66/77/100); the vendor MPP sets it for
+every H.264 frame (hal_h264e_vepu541.c, reg023.sli_crs_en). Found by
+diffing the register images of rk_vcodec and this driver.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ .../media/platform/rockchip/rkvenc/rkvenc-vepu541-h264.c    | 6 ++++++
+ .../media/platform/rockchip/rkvenc/rkvenc-vepu541-regs.h    | 3 +++
+ 2 files changed, 9 insertions(+)
+
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-h264.c b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-h264.c
+index 2023916..ffa298f 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-h264.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-h264.c
+@@ -196,6 +196,12 @@ void rkvenc_vepu541_h264_build(const struct rkvenc_frame *f,
+ 
+ 	rkvenc_img_l1(img, RKVENC_DTRNS_CFG, RKVENC_DTRNS_CFG_DSPR_OTSD);
+ 
++	/*
++	 * Without SLI_CRS_EN every H.264 picture decodes as garbage (PSNR ~9 dB from the IDR on, RK3568);
++	 * the vendor MPP sets it for every H.264 frame (it clears it only for its forced slice split).
++	 */
++	rkvenc_img_l1(img, RKVENC_SRC_PROC2, RKVENC_SRC_PROC2_SLI_CRS_EN);
++
+ 	rkvenc_img_l1(img, RKVENC_KLUT_OFST, f->intra ? 0 : 3);
+ 	for (i = 0; i < RKVENC_KLUT_WORDS; i++)
+ 		rkvenc_img_l1(img, RKVENC_KLUT_WGT(i), rkvenc_h264_klut[i]);
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-regs.h b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-regs.h
+index 9abe662..f2f8ffe 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-regs.h
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-regs.h
+@@ -67,6 +67,9 @@
+ #define RKVENC_SRC_PROC				0x058
+ #define   RKVENC_SRC_PROC_TXA_EN		BIT(29)
+ 
++#define RKVENC_SRC_PROC2			0x05c
++#define   RKVENC_SRC_PROC2_SLI_CRS_EN		BIT(31)
++
+ #define RKVENC_KLUT_OFST			0x064
+ #define RKVENC_KLUT_WGT(n)			(0x068 + 4 * (n))
+ #define   RKVENC_KLUT_WORDS			24
+-- 
+2.55.0
+

@@ -20,8 +20,8 @@ Each board guide has a table of what works on stock Armbian and with this reposi
 |---|---|
 | [`boards/<board>/`](boards/) | per-board guide (boot, hardware state, desktop notes) and board-specific scripts |
 | [`overlays/`](overlays/) | device-tree overlays, named `<soc>-<board>-<what>.dts` |
-| [`kernel/`](kernel/) | out-of-tree drivers ([`rknpu-dkms/`](kernel/rknpu-dkms/): RK3568 NPU) and kernel patches ([`vop2-color-props/`](kernel/vop2-color-props/): YUV colour properties for VOP2 planes; [`rga-descriptors/`](kernel/rga-descriptors/): RGA fixes for scaling decoded frames); [`rkvenc-mpp/`](kernel/rkvenc-mpp/): the RK3568 H.264/HEVC encoder with Rockchip's MPP driver |
-| [`packages/`](packages/) | Ubuntu packages rebuilt with patches: FFmpeg (V4L2 request decoding, RGA scaling, Rockchip MPP encoders) and mpv, KWin with YUV overlay planes; the Rockchip MPP library |
+| [`kernel/`](kernel/) | out-of-tree drivers ([`rknpu-dkms/`](kernel/rknpu-dkms/): RK3568 NPU) and kernel patches ([`vop2-color-props/`](kernel/vop2-color-props/): YUV colour properties for VOP2 planes; [`rga-descriptors/`](kernel/rga-descriptors/): RGA fixes for scaling decoded frames); the RK3568 H.264/HEVC encoder: [`rkvenc-v4l2/`](kernel/rkvenc-v4l2/) (V4L2 driver, DKMS) or [`rkvenc-mpp/`](kernel/rkvenc-mpp/) (Rockchip's MPP driver) |
+| [`packages/`](packages/) | Ubuntu packages rebuilt with patches: FFmpeg (V4L2 request decoding, RGA scaling) and mpv, KWin with YUV overlay planes, GStreamer good plugins (zero-copy encoder input); the Rockchip MPP library (for the MPP route, with the FFmpeg package of commit `2daf376`) |
 | [`userspace/`](userspace/) | test and benchmark tools ([`rknn-bench/`](userspace/rknn-bench/)) |
 | [`tools/check-public.sh`](tools/check-public.sh) | consistency check before a push |
 | [`LICENSES.md`](LICENSES.md) | licences per directory |
@@ -45,8 +45,9 @@ Each board guide has a table of what works on stock Armbian and with this reposi
 - The KWin patch is not proposed to KDE yet.
 - RGA descriptor fixes (`kernel/rga-descriptors/`): written for upstream (linux-media), not sent yet.
 - FFmpeg RGA filter: John Cox's V4L2 M2M filters live in the Raspberry Pi FFmpeg fork; our changes
-  to find other converters are not proposed there yet. The RKMPP code is nyanmisaka's
-  ffmpeg-rockchip, which is not in FFmpeg.
+  to find other converters are not proposed there yet.
+- RKVENC V4L2 driver (`kernel/rkvenc-v4l2/`): Daniel Golle's RFC is not in mainline; our
+  RK3568 patches are not sent yet.
 
 ## Credits
 

@@ -13,7 +13,7 @@ these notes were first tested.
 | Boot from SD with Hardkernel's U-Boot left in SPI | Armbian's boot script loads to a range the vendor firmware reserves | `boot.scr.uimg` with another load address; SPI flash untouched | [`boot/`](boot/) |
 | NPU (librknnrt / RKNN Toolkit 2) | no NPU node, no driver | vendor rknpu 0.9.8 as DKMS; YOLOv5s 640 int8 in 38.5 ms; NPU behind its MMU in 32-bit mode on 8 GB | [`../../overlays/`](../../overlays/), [`../../kernel/rknpu-dkms/`](../../kernel/rknpu-dkms/) |
 | NPU benchmarks | - | per-phase inference timing, NPU buffer read speed | [`../../userspace/rknn-bench/`](../../userspace/rknn-bench/) |
-| Video transcoding (decode, scale, H.264/HEVC encode) | decoders only; the RGA refuses decoder frames; no H.264/HEVC encoder driver | all in hardware, frames stay in DMA buffers: 1080p VP9 to 720p H.264 at 115 fps ([below](#hardware-transcoding)); not for Hantro sources (VP8, MPEG-2) | [`../../kernel/rga-descriptors/`](../../kernel/rga-descriptors/), [`../../kernel/rkvenc-mpp/`](../../kernel/rkvenc-mpp/), [`../../packages/`](../../packages/) |
+| Video transcoding (decode, scale, H.264/HEVC encode) | decoders only; the RGA refuses decoder frames; no H.264/HEVC encoder driver | decode, scale and encode in hardware (one CPU copy before the encoder in FFmpeg): 1080p VP9 to 720p H.264 at 116 fps ([below](#hardware-transcoding)); not for Hantro sources (VP8, MPEG-2) | [`../../kernel/rga-descriptors/`](../../kernel/rga-descriptors/), [`../../kernel/rkvenc-v4l2/`](../../kernel/rkvenc-v4l2/), [`../../packages/`](../../packages/) |
 | Video playback (H.264, HEVC, VP9) | KWin composites decoded frames on the GPU: half the frames dropped at 1080p30 | decoder frames on a VOP2 overlay plane: 0 drops, GPU idle ([below](#zero-copy-video-playback)) | [`../../kernel/vop2-color-props/`](../../kernel/vop2-color-props/), [`../../packages/`](../../packages/) |
 
 ## Boot with Hardkernel's SPI U-Boot
@@ -40,7 +40,7 @@ Other findings with the vendor U-Boot:
 
 The same on 7.3.8 `edge` (checked 2026-12-15), except that HEVC decoding uses the mainline control
 interface there (our FFmpeg package handles both) and the RKVENC encoder can be added
-([`../../kernel/rkvenc-mpp/`](../../kernel/rkvenc-mpp/)). The NPU overlay and driver work on
+([`../../kernel/rkvenc-v4l2/`](../../kernel/rkvenc-v4l2/), or Rockchip's MPP driver: [`../../kernel/rkvenc-mpp/`](../../kernel/rkvenc-mpp/)). The NPU overlay and driver work on
 7.3.8 unchanged (detector 24.7 fps).
 
 | Block | State |
@@ -142,39 +142,47 @@ mainline VOP2 does not do, so it would always go through the GPU.
 
 ## Hardware transcoding
 
-FFmpeg can decode, scale and encode with the hardware, passing the frames between the blocks as
-DMA buffers (`DRM_PRIME`) without copies:
+FFmpeg can decode, scale and encode with the hardware:
 
 ```sh
 ffmpeg -hwaccel v4l2request -hwaccel_output_format drm_prime -i in.webm \
-       -vf scale_v4l2m2m=w=1280:h=720:format=nv12 -c:v h264_rkmpp -b:v 3M out.mp4
+       -vf scale_v4l2m2m=w=1280:h=720:format=nv12,hwdownload,format=nv12 \
+       -c:v h264_v4l2m2m -b:v 3M out.mp4
 ```
 
 | Step | Block | Driver | FFmpeg |
 |---|---|---|---|
 | decode H.264, HEVC, VP9 (rkvdec), MPEG-2, VP8 (Hantro) | rkvdec, Hantro | mainline V4L2 | `-hwaccel v4l2request` |
 | scale, convert | RGA | mainline `rockchip-rga` with [our fixes](../../kernel/rga-descriptors/) | `scale_v4l2m2m` |
-| encode H.264, HEVC | RKVENC | Rockchip's MPP driver ([`rkvenc-mpp`](../../kernel/rkvenc-mpp/)) | `h264_rkmpp`, `hevc_rkmpp` |
+| encode H.264, HEVC | RKVENC | V4L2 driver ([`rkvenc-v4l2`](../../kernel/rkvenc-v4l2/)) | `h264_v4l2m2m`, `hevc_v4l2m2m` |
 
-`h264_rkmpp`/`hevc_rkmpp` need our FFmpeg package as it was up to commit
-[`2daf376`](https://github.com/DRracer/odroid/tree/2daf376/packages) (+v4l2req3, with the MPP library
-from [`../../packages/rockchip-mpp/`](../../packages/rockchip-mpp/build.sh)). The current package
-(+v4l2req4) dropped the MPP code: we now encode with a V4L2 driver for the RKVENC
-(`h264_v4l2m2m`, `hevc_v4l2m2m`), which is not published here yet.
+Decoding and scaling pass DMA buffers (`DRM_PRIME`). FFmpeg's V4L2 encoders take only frames in
+memory, so `hwdownload` copies each frame once (from uncached memory: that costs at 1080p).
+GStreamer passes the decoder's buffers to the encoder without a copy
+(`v4l2slh264dec ! v4l2h264enc output-io-mode=dmabuf-import`, with
+[`../../packages/gst-plugins-good/`](../../packages/gst-plugins-good/)).
 
-Tested on an M1 8 GB with Armbian 7.3.8-edge, 2026-12-15: FFmpeg package
-`8.0.1-3ubuntu2+v4l2req3` as a normal user, the RGA module from `kernel/rga-descriptors`,
-the encoder driver from `kernel/rkvenc-mpp` (also checked after a reboot: the same file);
-600 frames of a 1080p30 VP9 clip, quality against software decoding (and bicubic
-scaling where scaled):
+Tested on an M1 8 GB with Armbian 7.3.8-edge, 2026-12-22: FFmpeg package
+`8.0.1-3ubuntu2+v4l2req4` as a normal user, the RGA module from `kernel/rga-descriptors`, DKMS
+`rkvenc-v4l2/0.1.1` from `kernel/rkvenc-v4l2`; 600 frames of a 1080p30 VP9 clip, quality against
+software decoding (and bicubic scaling where scaled):
 
 | Output | fps | CPU (user + system) | Average PSNR (worst frame) |
 |---|---|---|---|
-| 720p H.264, 3 Mbit/s | 115 | 1.8 s for 600 frames | 37.2 dB (35.4) |
-| 720p HEVC, 2 Mbit/s | 116 | 1.8 s | 37.6 dB (35.7) |
-| 1080p H.264, 6 Mbit/s, not scaled | 61 | 1.5 s | 40.7 dB (37.2) |
+| 720p H.264, 3 Mbit/s | 116 | 4.7 s for 600 frames | 37.5 dB (36.0) |
+| 720p HEVC, 2 Mbit/s | 122 | 4.0 s | 37.5 dB (35.1) |
+| 1080p H.264, 6 Mbit/s, not scaled | 42 | 16.9 s | 41.4 dB (38.5) |
+| 360p H.264, 1 Mbit/s | 158 | 2.4 s | 34.7 dB (33.3) |
 
-A hand build of the same patches gave the same files at 124/124/64 fps.
+FFmpeg writes the H.264 SPS/PPS as a sample of their own (the V4L2 encoders leave the extradata
+empty): decoders log "no frame" once at the start, and Matroska output fails.
+
+With Rockchip's MPP driver ([`rkvenc-mpp`](../../kernel/rkvenc-mpp/), `h264_rkmpp`/`hevc_rkmpp`,
+our FFmpeg package +v4l2req3 of commit
+[`2daf376`](https://github.com/DRracer/odroid/tree/2daf376/packages), 2026-12-15) the same clip
+gave 115 / 116 / 61 fps at 37.2 / 37.6 / 40.7 dB: the MPP encoders take `DRM_PRIME` frames, so
+1080p needs no copy. Unscaled 1080p is the one case where the V4L2 route is slower in FFmpeg
+(42 against 61 fps, 16.9 against 1.5 s of CPU for 600 frames).
 
 For comparison, 720p with hardware decoding and scaling but x264 on the CPU (`-preset veryfast
 -crf 23`, 1.6 Mbit/s, 300 frames): 28 fps; the same all in software: 17.5 fps.
@@ -211,5 +219,5 @@ merged a V4L2 driver for it ([#25945](https://github.com/openwrt/openwrt/pull/25
 ## Not done yet
 
 - 10-bit video on planes (Panfrost cannot import NV15).
-- Hardware H.264 encoding with mainline drivers only (now through Rockchip's MPP driver, see
-  [Hardware transcoding](#hardware-transcoding)).
+- Hardware H.264/HEVC encoding with mainline drivers only: the V4L2 encoder driver is out of tree
+  ([`../../kernel/rkvenc-v4l2/`](../../kernel/rkvenc-v4l2/)), based on an RFC not merged upstream.

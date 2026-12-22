@@ -1,0 +1,33 @@
+From db53074b4c687e432e3ee40587d1ac0c48d4fa3d Mon Sep 17 00:00:00 2001
+From: "D.R.racer" <drracer@seznam.cz>
+Date: Tue, 22 Dec 2026 20:17:37 +0100
+Subject: [PATCH 6/9] media: rockchip: rkvenc: offer only contiguous NV12 on
+ the OUTPUT queue
+
+GStreamer prefers the non-contiguous fourcc whenever a driver offers it,
+so with NV12M listed v4l2h264enc/v4l2h265enc negotiate NV12M and then
+cannot import the single dmabuf that decoders, cameras and RGA export
+("Got 1 dmabuf but needed 2"): zero-copy transcoding fails. With NV12
+only, v4l2slh264dec ! v4l2h264enc output-io-mode=dmabuf-import encodes
+1080p at the speed of the MMAP path.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
+index 25f07c7..b7285de 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
+@@ -26,7 +26,6 @@ struct rkvenc_fmt {
+ 
+ static const struct rkvenc_fmt rkvenc_output_fmts[] = {
+ 	{ V4L2_PIX_FMT_NV12, 1 },
+-	{ V4L2_PIX_FMT_NV12M, 2 },
+ };
+ 
+ static const struct rkvenc_fmt rkvenc_capture_fmts[] = {
+-- 
+2.55.0
+

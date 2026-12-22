@@ -1,0 +1,36 @@
+From 348f533780f9c4b28afe2f092b8a4fbe57f36bd8 Mon Sep 17 00:00:00 2001
+From: "D.R.racer" <drracer@seznam.cz>
+Date: Tue, 22 Dec 2026 20:17:37 +0100
+Subject: [PATCH 7/9] media: rockchip: rkvenc: use the source stride as given
+
+The encoder takes its source stride in bytes without alignment (MPP
+programs hor_stride as it comes for NV12). Default bytesperline to the
+width instead of aligning it to 16 and keep a larger bytesperline that
+user space asks for: FFmpeg copies frames into OUTPUT buffers with their
+own packed linesize, so widths that are not a multiple of 16 (854, 1366,
+1922) came out as garbage; producers with padded strides can now be
+imported without a copy.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
+index b7285de..ce431f0 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
+@@ -716,7 +716,9 @@ static void rkvenc_try_fmt_vid_out(struct rkvenc_ctx *ctx, struct v4l2_format *f
+ 	pix->height = clamp(round_up(pix->height, 2), 16, ctx->dev->max_height);
+ 	pix->num_planes = fmt->num_planes;
+ 
+-	bpl = ALIGN(pix->width, 16);
++	/* The source stride register takes any even number of bytes */
++	bpl = max(pix->plane_fmt[0].bytesperline, pix->width);
++	bpl = min_t(u32, ALIGN(bpl, 2), 65535);
+ 	pix->plane_fmt[0].bytesperline = bpl;
+ 	if (fmt->num_planes == 2) {
+ 		pix->plane_fmt[0].sizeimage = bpl * pix->height;
+-- 
+2.55.0
+
