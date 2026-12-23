@@ -133,6 +133,38 @@ Any of these sends the video back to GPU composition. Nothing warns you: playbac
 - An Ubuntu `kwin` package update replaces the patched libkwin; a kernel update needs the patched
   rockchipdrm module rebuilt.
 
+### mpv defaults
+
+[`mpv/`](mpv/) holds a user configuration that makes a plain `mpv file` take the zero-copy path:
+
+```sh
+mkdir -p ~/.config/mpv/scripts
+cp mpv/mpv.conf ~/.config/mpv/
+cp mpv/scripts/odroid-m1-vo.lua ~/.config/mpv/scripts/
+```
+
+`mpv.conf` sets `hwdec=v4l2request` and `vo=dmabuf-wayland,gpu-next` (`gpu-next` only when the
+Wayland output cannot start, e.g. outside a Wayland session). It overrides Ubuntu's
+`/etc/mpv/mpv.conf` (`hwdec=vaapi`).
+
+`dmabuf-wayland` plays nothing it cannot hand to the compositor as a dmabuf, so the script moves
+those files, and only those, to `gpu-next`:
+- codecs the decoders do not handle in mpv (anything but H.264, HEVC, VP9 and VP8; MPEG-2 is
+  outside mpv's default `hwdec-codecs`): switched before the window opens, decoded in software;
+- 10-bit H.264/HEVC/VP9 (see below): mpv learns the bit depth only from the decoder, so the first
+  attempt fails and the script plays the file again with `vo=gpu-next,hwdec=no`. `gpu-next` cannot
+  import NV15 frames either. Software decoding of 10-bit 1080p is slow: 118 of 150 frames dropped.
+  The failed entry stays in the playlist.
+
+A missing or broken file is not retried, and `--vo=...` on the command line turns the script off.
+
+Tested 2026-12-23 on an M1 8 GB, Armbian 7.3.8, mpv 0.41.0-2ubuntu4+v4l2req1 and FFmpeg
+`+v4l2req4`, in a Plasma Wayland session:
+- H.264, HEVC and VP9 at 1080p and VP8 at 720p go to `dmabuf-wayland` (NV12 dmabufs);
+- MPEG-2 and MPEG-4 go to `gpu-next` with software decoding;
+- HEVC Main 10 (SDR and HDR clips) plays through the retry;
+- a mixed playlist with a missing file plays through, and so does `--loop-playlist=2`.
+
 ### 10-bit video
 
 The decoder handles HEVC Main 10 (and H.264 High 10, VP9 profile 2) and writes NV15 (packed 10-bit).
